@@ -1,9 +1,13 @@
 #pragma once
 
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
+
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -11,7 +15,8 @@
 #include <new>
 #include <stdexcept>
 #include <string>
-#include <atomic>
+#include <type_traits>
+#include <utility>
 
 #include "spsc_ring.hpp"
 

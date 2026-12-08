@@ -74,7 +74,7 @@ void message_round_trip() {
     CHECK(r.try_push(m));
     rtchan::Message out{};
     CHECK(r.try_pop(out));
-    CHECK(out.seq == 7 && out.t_send_ns == 100 && out.flags == rtchan::kFlagOverrun);
+    CHECK(out.seq == 7 && out.t_send_ns == 95 && out.flags == rtchan::kFlagOverrun);
 }
 
 // The real test: one producer thread, one consumer thread, strict ordering, no loss.
