@@ -74,3 +74,15 @@ scripts/pre_commit.sh all      # formatting, build, clang-tidy, and tests
 ```
 
 CI runs the same format and static-analysis checks on pull requests.
+
+## Opening a pull request
+
+Requires an authenticated `gh` (`gh auth login`). From a feature branch with a clean tree:
+
+```bash
+scripts/open_pr.sh                      # clean build + ctest + TSan, push, open PR in $EDITOR
+scripts/open_pr.sh -t "Add producer" --draft
+scripts/open_pr.sh --skip-checks --no-edit
+```
+
+The body comes from `.github/pull_request_template.md`, with the branch's commits and diffstat appended.
