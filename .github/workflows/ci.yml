@@ -55,8 +55,13 @@ jobs:
     name: clang-lint
     steps:
       - uses: actions/checkout@v4
+      # Pinned wheels from PyPI: no apt mirror, and versions don't drift with the runner image.
+      # clang-tidy 19 is needed: 18 can't parse libstdc++'s <expected>, used by signal.hpp.
       - name: Install linters
-        run: sudo apt-get update && sudo apt-get install -y clang-format clang-tidy-19
+        run: >-
+          pipx install clang-format==18.1.3
+          && pipx install 'clang-tidy~=19.1'
+          && clang-format --version && clang-tidy --version
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: Build compile database dependencies
@@ -64,4 +69,4 @@ jobs:
       - name: Format check
         run: clang-format --dry-run --Werror tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
       - name: clang-tidy
-        run: clang-tidy-19 -p build tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
+        run: clang-tidy -p build tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
