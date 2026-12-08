@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install linters
-        run: sudo apt-get update && sudo apt-get install -y clang-format clang-tidy
+        run: sudo apt-get update && sudo apt-get install -y clang-format clang-tidy-19
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: Build compile database dependencies
@@ -64,4 +64,4 @@ jobs:
       - name: Format check
         run: clang-format --dry-run --Werror tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
       - name: clang-tidy
-        run: clang-tidy -p build tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
+        run: clang-tidy-19 -p build tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
