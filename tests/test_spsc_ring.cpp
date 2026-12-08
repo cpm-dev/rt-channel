@@ -70,11 +70,11 @@ void full_then_drain_then_reuse() {
 
 void message_round_trip() {
     rtchan::SpscRing<rtchan::Message, 16> r;
-    rtchan::Message m{7, 100, 90, 95, rtchan::kFlagOverrun, 0};
+    rtchan::Message m{7, 100, 105, 110, rtchan::kFlagOverrun, 0};
     CHECK(r.try_push(m));
     rtchan::Message out{};
     CHECK(r.try_pop(out));
-    CHECK(out.seq == 7 && out.t_send_ns == 95 && out.flags == rtchan::kFlagOverrun);
+    CHECK(out.seq == 7 && out.t_send_ns == 110 && out.flags == rtchan::kFlagOverrun);
 }
 
 // The real test: one producer thread, one consumer thread, strict ordering, no loss.

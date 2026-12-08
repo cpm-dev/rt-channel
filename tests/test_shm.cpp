@@ -1,7 +1,9 @@
 #include <unistd.h>
+#include <sys/wait.h>
 
-#include <atomic>
-#include <cstdio>
+#include <cerrno>
+#include <cstdint>
+#include <limits>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -13,7 +15,8 @@ protected:
     std::string name_;
 
     void SetUp() override {
-        name_ = "/rtchan_test_" + std::to_string(::getpid());
+        name_ = "/rtchan_test_" + std::to_string(::getpid()) + "_" +
+                std::to_string(reinterpret_cast<std::uintptr_t>(this));
         ::shm_unlink(name_.c_str());
     }
 
@@ -27,7 +30,8 @@ TEST_F(ShmFixture, ProducerInitializesHeaderHeartbeatAndRing) {
 
     EXPECT_EQ(shm.header().magic, rtchan::kShmMagic);
     EXPECT_EQ(shm.header().version, rtchan::kShmVersion);
-    EXPECT_EQ(shm.header().producer_pid, static_cast<std::int32_t>(::getpid()));
+    EXPECT_EQ(shm.header().producer_pid,
+              static_cast<std::int32_t>(::getpid()));
 
     shm.heartbeat().store(42, std::memory_order_relaxed);
     EXPECT_EQ(shm.heartbeat().load(std::memory_order_relaxed), 42u);
@@ -73,6 +77,7 @@ TEST_F(ShmFixture, ProducerRecreatesSegmentForDeadProducer) {
     EXPECT_EQ(recreated.header().producer_pid,
               static_cast<std::int32_t>(::getpid()));
 }
+
 TEST_F(ShmFixture, ConsumerRejectsSegmentWithInvalidMagic) {
     {
         rtchan::ShmSegment<std::uint64_t, 16> first(name_, true);
@@ -82,4 +87,97 @@ TEST_F(ShmFixture, ConsumerRejectsSegmentWithInvalidMagic) {
     EXPECT_THROW(
         (rtchan::ShmSegment<std::uint64_t, 16>(name_, false)),
         std::runtime_error);
+}
+
+TEST_F(ShmFixture, ConsumerDoesNotCreateMissingSegment) {
+    EXPECT_THROW(
+        (rtchan::ShmSegment<std::uint64_t, 16>(name_, false)),
+        std::runtime_error);
+}
+
+TEST_F(ShmFixture, ProducerRefusesDifferentAliveProducer) {
+    rtchan::ShmSegment<std::uint64_t, 16> first(name_, true);
+    first.header().producer_pid = 1;
+
+    EXPECT_THROW(
+        (rtchan::ShmSegment<std::uint64_t, 16>(name_, true)),
+        std::runtime_error);
+}
+
+TEST_F(ShmFixture, ConsumerRefreshesReplacedSegment) {
+    rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
+    rtchan::ShmSegment<std::uint64_t, 16> consumer(name_, false);
+
+    producer.header().magic = 0;
+    rtchan::ShmSegment<std::uint64_t, 16> restarted(name_, true);
+
+    EXPECT_TRUE(consumer.refresh_if_replaced());
+    EXPECT_EQ(consumer.header().magic, rtchan::kShmMagic);
+}
+
+TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
+    rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
+
+    int ready_pipe[2]{};
+    int result_pipe[2]{};
+    ASSERT_EQ(::pipe(ready_pipe), 0);
+    ASSERT_EQ(::pipe(result_pipe), 0);
+
+    const pid_t child = ::fork();
+    ASSERT_NE(child, -1);
+
+    if (child == 0) {
+        ::close(ready_pipe[0]);
+        ::close(result_pipe[0]);
+
+        std::uint8_t result = 1;
+        try {
+            rtchan::ShmSegment<std::uint64_t, 16> consumer(name_, false);
+            const std::uint8_t ready = 1;
+            if (::write(ready_pipe[1], &ready, 1) != 1) {
+                ::_exit(2);
+            }
+
+            for (std::uint64_t expected = 0; expected < 64; ++expected) {
+                std::uint64_t value = 0;
+                std::uint64_t attempts = 0;
+                while (!consumer.ring().try_pop(value) && attempts < 1000000) {
+                    ++attempts;
+                }
+                if (attempts == 1000000 || value != expected) {
+                    result = 0;
+                    break;
+                }
+            }
+        } catch (...) {
+            result = 0;
+        }
+
+        ::close(ready_pipe[1]);
+        (void)::write(result_pipe[1], &result, 1);
+        ::close(result_pipe[1]);
+        ::_exit(0);
+    }
+
+    ::close(ready_pipe[1]);
+    ::close(result_pipe[1]);
+
+    std::uint8_t ready = 0;
+    ASSERT_EQ(::read(ready_pipe[0], &ready, 1), 1);
+    ASSERT_EQ(ready, 1);
+
+    for (std::uint64_t i = 0; i < 64; ++i) {
+        while (!producer.ring().try_push(i)) {}
+    }
+
+    std::uint8_t result = 0;
+    ASSERT_EQ(::read(result_pipe[0], &result, 1), 1);
+
+    int status = 0;
+    ASSERT_NE(::waitpid(child, &status, 0), -1);
+    EXPECT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(result, 1);
+
+    ::close(ready_pipe[0]);
+    ::close(result_pipe[0]);
 }

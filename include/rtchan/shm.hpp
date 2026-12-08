@@ -22,13 +22,13 @@
 
 namespace rtchan {
 
-inline constexpr std::uint32_t kShmMagic = 0x52544348u;  // "RTCH"
+inline constexpr std::uint32_t kShmMagic = 0x52544348u;
 inline constexpr std::uint32_t kShmVersion = 1u;
 
 struct ShmHeader {
-    std::uint32_t magic;
     std::uint32_t version;
     std::int32_t producer_pid;
+    std::uint32_t magic;
 };
 
 static_assert(std::is_trivially_copyable_v<ShmHeader>);
@@ -40,9 +40,15 @@ struct ShmLayout {
     alignas(64) SpscRing<T, Capacity> ring;
 };
 
-struct ShmRole {
-    bool producer;
-};
+inline std::uint32_t magic_load(const ShmHeader& header) noexcept {
+    return std::atomic_ref<std::uint32_t>(
+        const_cast<std::uint32_t&>(header.magic)).load(std::memory_order_acquire);
+}
+
+inline void magic_store(ShmHeader& header, std::uint32_t value) noexcept {
+    std::atomic_ref<std::uint32_t>(header.magic).store(value,
+                                                     std::memory_order_release);
+}
 
 inline bool producer_is_alive(std::int32_t pid) noexcept {
     if (pid <= 0) {
@@ -55,16 +61,25 @@ inline bool producer_is_alive(std::int32_t pid) noexcept {
 }
 
 class ShmSegmentBase {
+protected:
+    std::string name_;
+    void* mapping_ = MAP_FAILED;
+    std::size_t size_ = 0;
+    int fd_ = -1;
+    std::uint64_t inode_ = 0;
+
 public:
     ShmSegmentBase() noexcept = default;
     ShmSegmentBase(const ShmSegmentBase&) = delete;
     ShmSegmentBase& operator=(const ShmSegmentBase&) = delete;
 
     ShmSegmentBase(ShmSegmentBase&& other) noexcept
-        : name_(std::move(other.name_)), mapping_(other.mapping_), size_(other.size_), fd_(other.fd_) {
+        : name_(std::move(other.name_)), mapping_(other.mapping_),
+          size_(other.size_), fd_(other.fd_), inode_(other.inode_) {
         other.mapping_ = MAP_FAILED;
         other.size_ = 0;
         other.fd_ = -1;
+        other.inode_ = 0;
     }
 
     ShmSegmentBase& operator=(ShmSegmentBase&& other) noexcept {
@@ -74,16 +89,16 @@ public:
             mapping_ = other.mapping_;
             size_ = other.size_;
             fd_ = other.fd_;
+            inode_ = other.inode_;
             other.mapping_ = MAP_FAILED;
             other.size_ = 0;
             other.fd_ = -1;
+            other.inode_ = 0;
         }
         return *this;
     }
 
-    ~ShmSegmentBase() {
-        close();
-    }
+    ~ShmSegmentBase() { close(); }
 
     void close() noexcept {
         if (mapping_ != MAP_FAILED && mapping_ != nullptr) {
@@ -95,6 +110,7 @@ public:
         mapping_ = MAP_FAILED;
         size_ = 0;
         fd_ = -1;
+        inode_ = 0;
     }
 
     void unlink() noexcept {
@@ -102,6 +118,8 @@ public:
             ::shm_unlink(name_.c_str());
         }
     }
+
+    std::uint64_t inode() const noexcept { return inode_; }
 
 protected:
     static std::string normalize_name(const std::string& name) {
@@ -115,53 +133,99 @@ protected:
         close();
         name_ = normalize_name(name);
 
-        fd_ = ::shm_open(name_.c_str(), O_RDWR | O_CREAT, 0660);
+        const int flags = producer ? (O_RDWR | O_CREAT) : O_RDWR;
+        fd_ = ::shm_open(name_.c_str(), flags, 0660);
         if (fd_ < 0) {
-            throw std::runtime_error(std::string("shm_open failed: ") + std::strerror(errno));
+            if (!producer && errno == ENOENT) {
+                throw std::runtime_error("shared-memory segment does not exist");
+            }
+            throw std::runtime_error(std::string("shm_open failed: ") +
+                                     std::strerror(errno));
         }
 
         struct stat status {};
         if (::fstat(fd_, &status) != 0) {
             const int saved = errno;
             close();
-            throw std::runtime_error(std::string("fstat failed: ") + std::strerror(saved));
+            throw std::runtime_error(std::string("fstat failed: ") +
+                                     std::strerror(saved));
         }
 
-        bool needs_create = status.st_size != static_cast<off_t>(size);
-        if (!needs_create) {
-            void* mapped = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-            if (mapped == MAP_FAILED) {
-                const int saved = errno;
+        if (static_cast<std::size_t>(status.st_size) != size) {
+            if (!producer) {
                 close();
-                throw std::runtime_error(std::string("mmap failed: ") + std::strerror(saved));
+                throw std::runtime_error("shared-memory segment has wrong size");
             }
+            recreate_mapping(size);
+            return;
+        }
 
-            const auto* header = static_cast<const ShmHeader*>(mapped);
-            needs_create = header->magic != kShmMagic ||
-                           header->version != kShmVersion;
+        void* mapped = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                              MAP_SHARED, fd_, 0);
+        if (mapped == MAP_FAILED) {
+            const int saved = errno;
+            close();
+            throw std::runtime_error(std::string("mmap failed: ") +
+                                     std::strerror(saved));
+        }
 
-            if (!needs_create && producer) {
-                needs_create = !producer_is_alive(header->producer_pid);
-            }
+        const auto* header = static_cast<const ShmHeader*>(mapped);
+        const std::uint32_t magic = magic_load(*header);
+        const bool valid = magic == kShmMagic &&
+                           header->version == kShmVersion;
 
-            if (needs_create) {
-                ::munmap(mapped, size);
-                mapped = MAP_FAILED;
+        if (producer) {
+            if (valid) {
+                const std::int32_t pid = header->producer_pid;
+                if (producer_is_alive(pid) &&
+                    pid != static_cast<std::int32_t>(::getpid())) {
+                    ::munmap(mapped, size);
+                    ::close(fd_);
+                    fd_ = -1;
+                    mapping_ = MAP_FAILED;
+                    throw std::runtime_error("another producer owns the shared-memory segment");
+                }
+                if (!producer_is_alive(pid)) {
+                    ::munmap(mapped, size);
+                    recreate_mapping(size);
+                    return;
+                }
             } else {
-                mapping_ = mapped;
-                size_ = size;
+                ::munmap(mapped, size);
+                recreate_mapping(size);
                 return;
             }
+
+            mapping_ = mapped;
+            size_ = size;
+            inode_ = static_cast<std::uint64_t>(status.st_ino);
+            return;
         }
 
-        if (!producer) {
+        if (!valid) {
+            ::munmap(mapped, size);
             close();
-            throw std::runtime_error("shared-memory segment is stale or missing");
+            throw std::runtime_error("shared-memory segment has invalid header");
         }
 
-        ::shm_unlink(name_.c_str());
-        ::close(fd_);
-        fd_ = ::shm_open(name_.c_str(), O_RDWR | O_CREAT | O_EXCL, 0660);
+        mapping_ = mapped;
+        size_ = size;
+        inode_ = static_cast<std::uint64_t>(status.st_ino);
+    }
+
+    void recreate_mapping(std::size_t size) {
+        const std::string segment_name = name_;
+        if (mapping_ != MAP_FAILED && mapping_ != nullptr) {
+            ::munmap(mapping_, size_);
+            mapping_ = MAP_FAILED;
+        }
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+
+        ::shm_unlink(segment_name.c_str());
+        fd_ = ::shm_open(segment_name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0660);
         if (fd_ < 0) {
             throw std::runtime_error(std::string("cannot recreate shared-memory segment: ") +
                                      std::strerror(errno));
@@ -169,22 +233,80 @@ protected:
         if (::ftruncate(fd_, static_cast<off_t>(size)) != 0) {
             const int saved = errno;
             close();
-            throw std::runtime_error(std::string("ftruncate failed: ") + std::strerror(saved));
+            throw std::runtime_error(std::string("ftruncate failed: ") +
+                                     std::strerror(saved));
         }
 
-        mapping_ = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+        mapping_ = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                          MAP_SHARED, fd_, 0);
         if (mapping_ == MAP_FAILED) {
             const int saved = errno;
             close();
-            throw std::runtime_error(std::string("mmap failed: ") + std::strerror(saved));
+            throw std::runtime_error(std::string("mmap failed: ") +
+                                     std::strerror(saved));
+        }
+
+        struct stat status {};
+        if (::fstat(fd_, &status) != 0) {
+            const int saved = errno;
+            close();
+            throw std::runtime_error(std::string("fstat failed: ") +
+                                     std::strerror(saved));
         }
         size_ = size;
+        inode_ = static_cast<std::uint64_t>(status.st_ino);
     }
 
-    std::string name_;
-    void* mapping_ = MAP_FAILED;
-    std::size_t size_ = 0;
-    int fd_ = -1;
+    bool refresh_if_replaced(std::size_t size) {
+        if (name_.empty()) {
+            return false;
+        }
+
+        const int new_fd = ::shm_open(name_.c_str(), O_RDWR, 0660);
+        if (new_fd < 0) {
+            return false;
+        }
+
+        struct stat status {};
+        if (::fstat(new_fd, &status) != 0 ||
+            static_cast<std::size_t>(status.st_size) != size) {
+            ::close(new_fd);
+            return false;
+        }
+
+        if (static_cast<std::uint64_t>(status.st_ino) == inode_) {
+            ::close(new_fd);
+            return false;
+        }
+
+        void* new_mapping = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                                   MAP_SHARED, new_fd, 0);
+        if (new_mapping == MAP_FAILED) {
+            ::close(new_fd);
+            return false;
+        }
+
+        const auto* header = static_cast<const ShmHeader*>(new_mapping);
+        if (magic_load(*header) != kShmMagic ||
+            header->version != kShmVersion) {
+            ::munmap(new_mapping, size);
+            ::close(new_fd);
+            return false;
+        }
+
+        if (mapping_ != MAP_FAILED && mapping_ != nullptr) {
+            ::munmap(mapping_, size_);
+        }
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+
+        mapping_ = new_mapping;
+        fd_ = new_fd;
+        size_ = size;
+        inode_ = static_cast<std::uint64_t>(status.st_ino);
+        return true;
+    }
 };
 
 template <typename T, std::size_t Capacity>
@@ -194,15 +316,6 @@ class ShmSegment : public ShmSegmentBase {
 
 public:
     ShmSegment(const std::string& name, bool producer = true) {
-        open_mapping(name, sizeof(ShmLayout<T, Capacity>), producer);
-        initialize_layout(producer);
-    }
-
-    ShmSegment(const std::string& name, ShmRole role)
-        : ShmSegment(name, role.producer) {}
-
-    ShmSegment(const std::string& name, bool producer,
-               std::size_t /*unused capacity*/) {
         open_mapping(name, sizeof(ShmLayout<T, Capacity>), producer);
         initialize_layout(producer);
     }
@@ -230,28 +343,30 @@ public:
     SpscRing<T, Capacity>& ring() noexcept { return layout()->ring; }
     const SpscRing<T, Capacity>& ring() const noexcept { return layout()->ring; }
 
+    bool refresh_if_replaced() {
+        return refresh_if_replaced(layout_size());
+    }
+
 private:
     void initialize_layout(bool producer) {
         auto* current = layout();
+        const std::uint32_t magic = magic_load(current->header);
         if (producer &&
-            (current->header.magic != kShmMagic ||
+            (magic != kShmMagic ||
              current->header.version != kShmVersion)) {
-            std::memset(current, 0, sizeof(ShmLayout<T, Capacity>));
             ::new (static_cast<void*>(current)) ShmLayout<T, Capacity>{};
-            current->header = ShmHeader{kShmMagic, kShmVersion,
-                                        static_cast<std::int32_t>(::getpid())};
+            current = layout();
+            current->header.version = kShmVersion;
+            current->header.producer_pid =
+                static_cast<std::int32_t>(::getpid());
             current->heartbeat.store(0, std::memory_order_relaxed);
+            magic_store(current->header, kShmMagic);
         } else if (!producer &&
-                   (current->header.magic != kShmMagic ||
+                   (magic != kShmMagic ||
                     current->header.version != kShmVersion)) {
             throw std::runtime_error("shared-memory segment has invalid header");
         }
     }
 };
-
-template <typename T, std::size_t Capacity>
-using SharedMemorySegment = ShmSegment<T, Capacity>;
-
-using ShmHeaderLayout = ShmHeader;
 
 }  // namespace rtchan
