@@ -1,7 +1,7 @@
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cstdint>
-
-#include <gtest/gtest.h>
 
 #include "rtchan/counter.hpp"
 #include "rtchan/crc8.hpp"
@@ -19,15 +19,13 @@ TEST(Crc8SaeJ1850, PublishedVectors) {
     const std::array<std::uint8_t, 4> ones = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
     EXPECT_EQ(rtchan::crc8_sae_j1850(ones), 0x74u);
 
-    const std::array<std::uint8_t, 9> frame = {
-        0x33u, 0x22u, 0x55u, 0xAAu, 0xBBu,
-        0xCCu, 0xDDu, 0xEEu, 0xFFu};
+    const std::array<std::uint8_t, 9> frame = {0x33u, 0x22u, 0x55u, 0xAAu, 0xBBu,
+                                               0xCCu, 0xDDu, 0xEEu, 0xFFu};
     EXPECT_EQ(rtchan::crc8_sae_j1850(frame), 0xCBu);
 }
 
 TEST(CanFrameCrc, SetAndVerifyByteSeven) {
-    std::array<std::uint8_t, 8> frame = {
-        0x33u, 0x22u, 0x55u, 0xAAu, 0xBBu, 0xCCu, 0xDDu, 0u};
+    std::array<std::uint8_t, 8> frame = {0x33u, 0x22u, 0x55u, 0xAAu, 0xBBu, 0xCCu, 0xDDu, 0u};
 
     ASSERT_TRUE(rtchan::set_can_frame_crc(frame));
     EXPECT_TRUE(rtchan::verify_can_frame_crc(frame));

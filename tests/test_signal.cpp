@@ -1,14 +1,13 @@
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cstdint>
-
-#include <gtest/gtest.h>
 
 #include "rtchan/signal.hpp"
 
 TEST(Signal, LittleEndianPacking) {
     std::array<std::uint8_t, 8> frame{};
-    rtchan::SignalSpec spec{.start_bit = 1, .length = 8,
-                            .byte_order = std::endian::little};
+    rtchan::SignalSpec spec{.start_bit = 1, .length = 8, .byte_order = std::endian::little};
 
     ASSERT_TRUE(rtchan::pack_raw(frame, spec, 0xA5).has_value());
     EXPECT_EQ(frame[0], 0x4A);
@@ -21,8 +20,7 @@ TEST(Signal, LittleEndianPacking) {
 
 TEST(Signal, BigEndianSawtoothPacking) {
     std::array<std::uint8_t, 8> frame{};
-    rtchan::SignalSpec spec{.start_bit = 3, .length = 8,
-                            .byte_order = std::endian::big};
+    rtchan::SignalSpec spec{.start_bit = 3, .length = 8, .byte_order = std::endian::big};
 
     ASSERT_TRUE(rtchan::pack_raw(frame, spec, 0xA5).has_value());
     EXPECT_EQ(frame[0], 0x0A);
@@ -34,10 +32,14 @@ TEST(Signal, BigEndianSawtoothPacking) {
 }
 
 TEST(Signal, SignedDecodeAndEncode) {
-    rtchan::SignalSpec spec{.start_bit = 0, .length = 8,
+    rtchan::SignalSpec spec{.start_bit = 0,
+                            .length = 8,
                             .byte_order = std::endian::little,
-                            .is_signed = true, .scale = 0.5,
-                            .offset = 10.0, .min = 6.0, .max = 18.0};
+                            .is_signed = true,
+                            .scale = 0.5,
+                            .offset = 10.0,
+                            .min = 6.0,
+                            .max = 18.0};
 
     std::array<std::uint8_t, 8> frame{};
     ASSERT_TRUE(rtchan::pack_raw(frame, spec, 0xFCu).has_value());
@@ -54,14 +56,12 @@ TEST(Signal, SignedDecodeAndEncode) {
 TEST(Signal, RejectsInvalidLengthAndOutOfFrame) {
     std::array<std::uint8_t, 8> frame{};
 
-    rtchan::SignalSpec invalid{.start_bit = 0, .length = 0,
-                               .byte_order = std::endian::little};
+    rtchan::SignalSpec invalid{.start_bit = 0, .length = 0, .byte_order = std::endian::little};
     const auto invalid_result = rtchan::pack_raw(frame, invalid, 0);
     ASSERT_FALSE(invalid_result.has_value());
     EXPECT_EQ(invalid_result.error(), rtchan::SignalError::InvalidLength);
 
-    rtchan::SignalSpec outside{.start_bit = 63, .length = 2,
-                               .byte_order = std::endian::little};
+    rtchan::SignalSpec outside{.start_bit = 63, .length = 2, .byte_order = std::endian::little};
     const auto outside_result = rtchan::pack_raw(frame, outside, 0);
     ASSERT_FALSE(outside_result.has_value());
     EXPECT_EQ(outside_result.error(), rtchan::SignalError::OutOfFrame);
@@ -69,8 +69,7 @@ TEST(Signal, RejectsInvalidLengthAndOutOfFrame) {
 
 constexpr std::array<std::uint8_t, 8> makeLittleEndianFrame() {
     std::array<std::uint8_t, 8> frame{};
-    rtchan::SignalSpec spec{.start_bit = 0, .length = 8,
-                            .byte_order = std::endian::little};
+    rtchan::SignalSpec spec{.start_bit = 0, .length = 8, .byte_order = std::endian::little};
     const auto result = rtchan::pack_raw(frame, spec, 0x5A);
     if (!result) return {};
     return frame;
