@@ -1,0 +1,18 @@
+flowchart LR
+    subgraph P["producer process · SCHED_FIFO, 10 ms period"]
+        P1["clock_nanosleep(TIMER_ABSTIME)"] --> P2["stamp Message<br/>seq · t_send_ns · flags"]
+        P2 --> P3["try_push<br/>(never blocks)"]
+    end
+    subgraph SHM["shared memory segment"]
+        R[("SPSC ring")]
+        H[("heartbeat")]
+    end
+    subgraph M["monitor process"]
+        M1["drain ring"] --> M2["latency + jitter histograms"]
+        M1 --> M3["sequence gaps · overruns"]
+        M4["heartbeat timeout → producer dead"]
+    end
+    P3 --> R
+    P3 -. "update" .-> H
+    R --> M1
+    H -. "watch" .-> M4
