@@ -6,9 +6,12 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <thread>
 
 #include "rtchan/shm.hpp"
 
@@ -106,6 +109,8 @@ TEST_F(ShmFixture, ConsumerRefreshesReplacedSegment) {
     EXPECT_EQ(consumer.header().magic, rtchan::kShmMagic);
 }
 
+constexpr auto kForkTestTimeout = std::chrono::seconds(5);
+
 TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
     rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
 
@@ -129,15 +134,18 @@ TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
                 ::_exit(2);
             }
 
-            for (std::uint64_t expected = 0; expected < 64; ++expected) {
+            const auto deadline = std::chrono::steady_clock::now() + kForkTestTimeout;
+            for (std::uint64_t expected = 0; expected < 64 && result == 1; ++expected) {
                 std::uint64_t value = 0;
-                std::uint64_t attempts = 0;
-                while (!consumer.ring().try_pop(value) && attempts < 1000000) {
-                    ++attempts;
+                while (!consumer.ring().try_pop(value)) {
+                    if (std::chrono::steady_clock::now() > deadline) {
+                        result = 0;
+                        break;
+                    }
+                    std::this_thread::yield();
                 }
-                if (attempts == 1000000 || value != expected) {
+                if (result == 1 && value != expected) {
                     result = 0;
-                    break;
                 }
             }
         } catch (...) {
@@ -159,9 +167,23 @@ TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
     ASSERT_EQ(::read(ready_pipe[0], &ready, 1), 1);
     ASSERT_EQ(ready, 1);
 
-    for (std::uint64_t i = 0; i < 64; ++i) {
+    // Bounded by time, not spin count: if the child gives up or dies, the
+    // ring stays full and an unbounded push loop would hang the test run.
+    const auto deadline = std::chrono::steady_clock::now() + kForkTestTimeout;
+    bool pushed_all = true;
+    for (std::uint64_t i = 0; i < 64 && pushed_all; ++i) {
         while (!producer.ring().try_push(i)) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                pushed_all = false;
+                break;
+            }
+            std::this_thread::yield();
         }
+    }
+    if (!pushed_all) {
+        ::kill(child, SIGKILL);
+        ::waitpid(child, nullptr, 0);
+        FAIL() << "consumer stopped popping before all 64 values were pushed";
     }
 
     std::uint8_t result = 0;
