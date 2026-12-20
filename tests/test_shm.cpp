@@ -203,3 +203,14 @@ TEST_F(ShmFixture, ConsumerAcceptsPageRoundedSegmentSize) {
     EXPECT_TRUE(consumer.ring().try_pop(value));
     EXPECT_EQ(value, 77u);
 }
+
+TEST_F(ShmFixture, ConsumerDoesNotRefreshUnchangedSegment) {
+    rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
+    rtchan::ShmSegment<std::uint64_t, 16> consumer(name_, false);
+
+    EXPECT_FALSE(consumer.refresh_if_replaced());
+    EXPECT_TRUE(producer.ring().try_push(5));
+    std::uint64_t value = 0;
+    EXPECT_TRUE(consumer.ring().try_pop(value));
+    EXPECT_EQ(value, 5u);
+}

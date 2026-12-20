@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -23,12 +24,16 @@
 namespace rtchan {
 
 inline constexpr std::uint32_t kShmMagic = 0x52544348u;
-inline constexpr std::uint32_t kShmVersion = 1u;
+inline constexpr std::uint32_t kShmVersion = 2u;
 
 struct ShmHeader {
     std::uint32_t version;
     std::int32_t producer_pid;
-    std::uint32_t magic;
+    // Unique per segment creation. A consumer compares it to tell a segment
+    // a restarted producer recreated from the one it has mapped; inode
+    // numbers can't do that portably (macOS leaves st_ino unset for shm).
+    std::uint64_t instance_id;
+    std::uint32_t magic;  // written last, with release: publishes the header
 };
 
 static_assert(std::is_trivially_copyable_v<ShmHeader>);
@@ -65,7 +70,6 @@ class ShmSegmentBase {
     void* mapping_ = MAP_FAILED;
     std::size_t size_ = 0;
     int fd_ = -1;
-    std::uint64_t inode_ = 0;
 
    public:
     ShmSegmentBase() noexcept = default;
@@ -76,12 +80,10 @@ class ShmSegmentBase {
         : name_(std::move(other.name_)),
           mapping_(other.mapping_),
           size_(other.size_),
-          fd_(other.fd_),
-          inode_(other.inode_) {
+          fd_(other.fd_) {
         other.mapping_ = MAP_FAILED;
         other.size_ = 0;
         other.fd_ = -1;
-        other.inode_ = 0;
     }
 
     ShmSegmentBase& operator=(ShmSegmentBase&& other) noexcept {
@@ -91,11 +93,9 @@ class ShmSegmentBase {
             mapping_ = other.mapping_;
             size_ = other.size_;
             fd_ = other.fd_;
-            inode_ = other.inode_;
             other.mapping_ = MAP_FAILED;
             other.size_ = 0;
             other.fd_ = -1;
-            other.inode_ = 0;
         }
         return *this;
     }
@@ -112,7 +112,6 @@ class ShmSegmentBase {
         mapping_ = MAP_FAILED;
         size_ = 0;
         fd_ = -1;
-        inode_ = 0;
     }
 
     void unlink() noexcept {
@@ -120,8 +119,6 @@ class ShmSegmentBase {
             ::shm_unlink(name_.c_str());
         }
     }
-
-    std::uint64_t inode() const noexcept { return inode_; }
 
    protected:
     // Linux reports a shm object's exact ftruncate() size; macOS rounds it
@@ -207,7 +204,6 @@ class ShmSegmentBase {
 
             mapping_ = mapped;
             size_ = size;
-            inode_ = static_cast<std::uint64_t>(status.st_ino);
             return;
         }
 
@@ -219,7 +215,6 @@ class ShmSegmentBase {
 
         mapping_ = mapped;
         size_ = size;
-        inode_ = static_cast<std::uint64_t>(status.st_ino);
     }
 
     void recreate_mapping(std::size_t size) {
@@ -259,7 +254,6 @@ class ShmSegmentBase {
             throw std::runtime_error(std::string("fstat failed: ") + std::strerror(saved));
         }
         size_ = size;
-        inode_ = static_cast<std::uint64_t>(status.st_ino);
     }
 
     bool refresh_if_replaced(std::size_t size) {
@@ -278,11 +272,6 @@ class ShmSegmentBase {
             return false;
         }
 
-        if (static_cast<std::uint64_t>(status.st_ino) == inode_) {
-            ::close(new_fd);
-            return false;
-        }
-
         void* new_mapping = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, new_fd, 0);
         if (new_mapping == MAP_FAILED) {
             ::close(new_fd);
@@ -290,7 +279,10 @@ class ShmSegmentBase {
         }
 
         const auto* header = static_cast<const ShmHeader*>(new_mapping);
-        if (magic_load(*header) != kShmMagic || header->version != kShmVersion) {
+        const auto* current = static_cast<const ShmHeader*>(mapping_);
+        if (magic_load(*header) != kShmMagic || header->version != kShmVersion ||
+            (mapping_ != MAP_FAILED && mapping_ != nullptr &&
+             header->instance_id == current->instance_id)) {
             ::munmap(new_mapping, size);
             ::close(new_fd);
             return false;
@@ -306,7 +298,6 @@ class ShmSegmentBase {
         mapping_ = new_mapping;
         fd_ = new_fd;
         size_ = size;
-        inode_ = static_cast<std::uint64_t>(status.st_ino);
         return true;
     }
 };
@@ -344,6 +335,13 @@ class ShmSegment : public ShmSegmentBase {
     bool refresh_if_replaced() { return ShmSegmentBase::refresh_if_replaced(layout_size()); }
 
    private:
+    static std::uint64_t new_instance_id() noexcept {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const auto ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+        return ns ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(::getpid())) << 40);
+    }
+
     void initialize_layout(bool producer) {
         auto* current = layout();
         const std::uint32_t magic = magic_load(current->header);
@@ -352,6 +350,7 @@ class ShmSegment : public ShmSegmentBase {
             current = layout();
             current->header.version = kShmVersion;
             current->header.producer_pid = static_cast<std::int32_t>(::getpid());
+            current->header.instance_id = new_instance_id();
             current->heartbeat.store(0, std::memory_order_relaxed);
             magic_store(current->header, kShmMagic);
         } else if (!producer && (magic != kShmMagic || current->header.version != kShmVersion)) {
