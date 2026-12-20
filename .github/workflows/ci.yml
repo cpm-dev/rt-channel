@@ -67,6 +67,6 @@ jobs:
       - name: Build compile database dependencies
         run: cmake --build build --parallel
       - name: Format check
-        run: clang-format --dry-run --Werror tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
+        run: clang-format --dry-run --Werror tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp tests/test_shm.cpp
       - name: clang-tidy
-        run: clang-tidy -p build tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
+        run: clang-tidy -p build tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp tests/test_shm.cpp
