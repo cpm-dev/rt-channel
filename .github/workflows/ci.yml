@@ -36,6 +36,7 @@ jobs:
             cxx: g++
             sanitize: thread
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
