@@ -1,17 +1,19 @@
-#include <unistd.h>
+#include <fcntl.h>
+#include <gtest/gtest.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstdint>
 #include <limits>
 #include <string>
 
-#include <gtest/gtest.h>
-
 #include "rtchan/shm.hpp"
 
 class ShmFixture : public ::testing::Test {
-protected:
+   protected:
     std::string name_;
 
     void SetUp() override {
@@ -20,9 +22,7 @@ protected:
         ::shm_unlink(name_.c_str());
     }
 
-    void TearDown() override {
-        ::shm_unlink(name_.c_str());
-    }
+    void TearDown() override { ::shm_unlink(name_.c_str()); }
 };
 
 TEST_F(ShmFixture, ProducerInitializesHeaderHeartbeatAndRing) {
@@ -30,8 +30,7 @@ TEST_F(ShmFixture, ProducerInitializesHeaderHeartbeatAndRing) {
 
     EXPECT_EQ(shm.header().magic, rtchan::kShmMagic);
     EXPECT_EQ(shm.header().version, rtchan::kShmVersion);
-    EXPECT_EQ(shm.header().producer_pid,
-              static_cast<std::int32_t>(::getpid()));
+    EXPECT_EQ(shm.header().producer_pid, static_cast<std::int32_t>(::getpid()));
 
     shm.heartbeat().store(42, std::memory_order_relaxed);
     EXPECT_EQ(shm.heartbeat().load(std::memory_order_relaxed), 42u);
@@ -68,14 +67,12 @@ TEST_F(ShmFixture, ProducerRecreatesSegmentWithInvalidVersion) {
 TEST_F(ShmFixture, ProducerRecreatesSegmentForDeadProducer) {
     {
         rtchan::ShmSegment<std::uint64_t, 16> first(name_, true);
-        first.header().producer_pid =
-            std::numeric_limits<std::int32_t>::max();
+        first.header().producer_pid = std::numeric_limits<std::int32_t>::max();
     }
 
     rtchan::ShmSegment<std::uint64_t, 16> recreated(name_, true);
 
-    EXPECT_EQ(recreated.header().producer_pid,
-              static_cast<std::int32_t>(::getpid()));
+    EXPECT_EQ(recreated.header().producer_pid, static_cast<std::int32_t>(::getpid()));
 }
 
 TEST_F(ShmFixture, ConsumerRejectsSegmentWithInvalidMagic) {
@@ -84,24 +81,18 @@ TEST_F(ShmFixture, ConsumerRejectsSegmentWithInvalidMagic) {
         first.header().magic = 0;
     }
 
-    EXPECT_THROW(
-        (rtchan::ShmSegment<std::uint64_t, 16>(name_, false)),
-        std::runtime_error);
+    EXPECT_THROW((rtchan::ShmSegment<std::uint64_t, 16>(name_, false)), std::runtime_error);
 }
 
 TEST_F(ShmFixture, ConsumerDoesNotCreateMissingSegment) {
-    EXPECT_THROW(
-        (rtchan::ShmSegment<std::uint64_t, 16>(name_, false)),
-        std::runtime_error);
+    EXPECT_THROW((rtchan::ShmSegment<std::uint64_t, 16>(name_, false)), std::runtime_error);
 }
 
 TEST_F(ShmFixture, ProducerRefusesDifferentAliveProducer) {
     rtchan::ShmSegment<std::uint64_t, 16> first(name_, true);
     first.header().producer_pid = 1;
 
-    EXPECT_THROW(
-        (rtchan::ShmSegment<std::uint64_t, 16>(name_, true)),
-        std::runtime_error);
+    EXPECT_THROW((rtchan::ShmSegment<std::uint64_t, 16>(name_, true)), std::runtime_error);
 }
 
 TEST_F(ShmFixture, ConsumerRefreshesReplacedSegment) {
@@ -154,7 +145,9 @@ TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
         }
 
         ::close(ready_pipe[1]);
-        (void)::write(result_pipe[1], &result, 1);
+        if (::write(result_pipe[1], &result, 1) != 1) {
+            ::_exit(3);
+        }
         ::close(result_pipe[1]);
         ::_exit(0);
     }
@@ -167,7 +160,8 @@ TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
     ASSERT_EQ(ready, 1);
 
     for (std::uint64_t i = 0; i < 64; ++i) {
-        while (!producer.ring().try_push(i)) {}
+        while (!producer.ring().try_push(i)) {
+        }
     }
 
     std::uint8_t result = 0;
@@ -180,4 +174,43 @@ TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
 
     ::close(ready_pipe[0]);
     ::close(result_pipe[0]);
+}
+// macOS reports a shm object's size rounded up to a whole page. Reproduce
+// that on Linux by growing the segment to a page and attaching a consumer.
+TEST_F(ShmFixture, ConsumerAcceptsPageRoundedSegmentSize) {
+    rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
+    ASSERT_TRUE(producer.ring().try_push(77));
+
+    const long page = ::sysconf(_SC_PAGESIZE);
+    ASSERT_GT(page, 0);
+    const auto layout = rtchan::ShmSegment<std::uint64_t, 16>::layout_size();
+    const auto rounded = (layout + static_cast<std::size_t>(page) - 1) /
+                         static_cast<std::size_t>(page) * static_cast<std::size_t>(page);
+
+    const int fd = ::shm_open(name_.c_str(), O_RDWR, 0);
+    ASSERT_GE(fd, 0);
+    struct stat status {};
+    ASSERT_EQ(::fstat(fd, &status), 0);
+    if (static_cast<std::size_t>(status.st_size) != rounded &&
+        ::ftruncate(fd, static_cast<off_t>(rounded)) != 0) {
+        ::close(fd);
+        GTEST_SKIP() << "platform does not allow resizing a shm object";
+    }
+    ::close(fd);
+
+    rtchan::ShmSegment<std::uint64_t, 16> consumer(name_, false);
+    std::uint64_t value = 0;
+    EXPECT_TRUE(consumer.ring().try_pop(value));
+    EXPECT_EQ(value, 77u);
+}
+
+TEST_F(ShmFixture, ConsumerDoesNotRefreshUnchangedSegment) {
+    rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
+    rtchan::ShmSegment<std::uint64_t, 16> consumer(name_, false);
+
+    EXPECT_FALSE(consumer.refresh_if_replaced());
+    EXPECT_TRUE(producer.ring().try_push(5));
+    std::uint64_t value = 0;
+    EXPECT_TRUE(consumer.ring().try_pop(value));
+    EXPECT_EQ(value, 5u);
 }
