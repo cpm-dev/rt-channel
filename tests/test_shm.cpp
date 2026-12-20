@@ -1,4 +1,7 @@
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -171,4 +174,32 @@ TEST_F(ShmFixture, ForkSharesRingBetweenProcesses) {
 
     ::close(ready_pipe[0]);
     ::close(result_pipe[0]);
+}
+// macOS reports a shm object's size rounded up to a whole page. Reproduce
+// that on Linux by growing the segment to a page and attaching a consumer.
+TEST_F(ShmFixture, ConsumerAcceptsPageRoundedSegmentSize) {
+    rtchan::ShmSegment<std::uint64_t, 16> producer(name_, true);
+    ASSERT_TRUE(producer.ring().try_push(77));
+
+    const long page = ::sysconf(_SC_PAGESIZE);
+    ASSERT_GT(page, 0);
+    const auto layout = rtchan::ShmSegment<std::uint64_t, 16>::layout_size();
+    const auto rounded = (layout + static_cast<std::size_t>(page) - 1) /
+                         static_cast<std::size_t>(page) * static_cast<std::size_t>(page);
+
+    const int fd = ::shm_open(name_.c_str(), O_RDWR, 0);
+    ASSERT_GE(fd, 0);
+    struct stat status {};
+    ASSERT_EQ(::fstat(fd, &status), 0);
+    if (static_cast<std::size_t>(status.st_size) != rounded &&
+        ::ftruncate(fd, static_cast<off_t>(rounded)) != 0) {
+        ::close(fd);
+        GTEST_SKIP() << "platform does not allow resizing a shm object";
+    }
+    ::close(fd);
+
+    rtchan::ShmSegment<std::uint64_t, 16> consumer(name_, false);
+    std::uint64_t value = 0;
+    EXPECT_TRUE(consumer.ring().try_pop(value));
+    EXPECT_EQ(value, 77u);
 }

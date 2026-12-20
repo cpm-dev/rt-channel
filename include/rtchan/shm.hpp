@@ -124,6 +124,19 @@ class ShmSegmentBase {
     std::uint64_t inode() const noexcept { return inode_; }
 
    protected:
+    // Linux reports a shm object's exact ftruncate() size; macOS rounds it
+    // up to a whole page (16 KiB on Apple Silicon). Accept either.
+    static bool size_matches(off_t actual, std::size_t expected) noexcept {
+        if (actual < 0) {
+            return false;
+        }
+        const auto got = static_cast<std::size_t>(actual);
+        const long page_raw = ::sysconf(_SC_PAGESIZE);
+        const std::size_t page = page_raw > 0 ? static_cast<std::size_t>(page_raw) : 4096;
+        const std::size_t rounded = (expected + page - 1) / page * page;
+        return got == expected || got == rounded;
+    }
+
     static std::string normalize_name(const std::string& name) {
         if (name.empty()) {
             throw std::invalid_argument("shared-memory name must not be empty");
@@ -151,7 +164,7 @@ class ShmSegmentBase {
             throw std::runtime_error(std::string("fstat failed: ") + std::strerror(saved));
         }
 
-        if (static_cast<std::size_t>(status.st_size) != size) {
+        if (!size_matches(status.st_size, size)) {
             if (!producer) {
                 close();
                 throw std::runtime_error("shared-memory segment has wrong size");
@@ -260,7 +273,7 @@ class ShmSegmentBase {
         }
 
         struct stat status {};
-        if (::fstat(new_fd, &status) != 0 || static_cast<std::size_t>(status.st_size) != size) {
+        if (::fstat(new_fd, &status) != 0 || !size_matches(status.st_size, size)) {
             ::close(new_fd);
             return false;
         }
