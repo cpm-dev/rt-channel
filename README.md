@@ -75,6 +75,7 @@ scripts/pre_commit.sh all      # formatting, build, clang-tidy, and tests
 
 CI runs the same format and static-analysis checks on pull requests.
 
+
 ## Opening a pull request
 
 Requires an authenticated `gh` (`gh auth login`). From a feature branch with a clean tree:
