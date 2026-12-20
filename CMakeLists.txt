@@ -64,14 +64,19 @@ endif()
 add_executable(test_spsc_ring tests/test_spsc_ring.cpp)
 target_link_libraries(test_spsc_ring PRIVATE rtchan Threads::Threads)
 add_test(NAME spsc_ring COMMAND test_spsc_ring)
+set_tests_properties(spsc_ring PROPERTIES TIMEOUT 60)
 
 add_executable(test_signal tests/test_signal.cpp)
 target_link_libraries(test_signal PRIVATE rtchan gtest_main)
-gtest_discover_tests(test_signal)
+gtest_discover_tests(test_signal PROPERTIES TIMEOUT 60)
 
 add_executable(test_crc_counter tests/test_crc_counter.cpp)
 target_link_libraries(test_crc_counter PRIVATE rtchan gtest_main)
-gtest_discover_tests(test_crc_counter)
+gtest_discover_tests(test_crc_counter PROPERTIES TIMEOUT 60)
+
+add_executable(test_shm tests/test_shm.cpp)
+target_link_libraries(test_shm PRIVATE rtchan gtest_main)
+gtest_discover_tests(test_shm PROPERTIES TIMEOUT 60)
 
 add_executable(bench_jitter
   scripts/bench_jitter.cpp
@@ -86,6 +91,7 @@ set(PROJECT_CPP_FILES
   tests/test_spsc_ring.cpp
   tests/test_signal.cpp
   tests/test_crc_counter.cpp
+  tests/test_shm.cpp
 )
 
 if(CLANG_FORMAT_EXECUTABLE)
@@ -102,7 +108,8 @@ endif()
 if(CLANG_TIDY_EXECUTABLE)
   add_custom_target(lint
     COMMAND ${CLANG_TIDY_EXECUTABLE} -p ${CMAKE_BINARY_DIR}
-            tests/test_spsc_ring.cpp tests/test_signal.cpp tests/test_crc_counter.cpp
+            tests/test_spsc_ring.cpp tests/test_signal.cpp
+            tests/test_crc_counter.cpp tests/test_shm.cpp
     COMMENT "Running clang-tidy"
   )
 endif()
