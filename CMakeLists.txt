@@ -84,7 +84,7 @@ add_executable(test_shm tests/test_shm.cpp)
 target_link_libraries(test_shm PRIVATE rtchan gtest_main)
 gtest_discover_tests(test_shm PROPERTIES TIMEOUT 60)
 
-add_executable(test_producer_tests/test_producer.cpp)
+add_executable(test_producer tests/test_producer.cpp)
 target_link_libraries(test_producer PRIVATE rtchan gtest_main)
 gtest_discover_tests(test_producer PROPERTIES TIMEOUT 60)
 
@@ -102,6 +102,7 @@ set(PROJECT_CPP_FILES
   tests/test_signal.cpp
   tests/test_crc_counter.cpp
   tests/test_shm.cpp
+  tests/test_producer.cpp
 )
 
 if(CLANG_FORMAT_EXECUTABLE)
@@ -120,6 +121,7 @@ if(CLANG_TIDY_EXECUTABLE)
     COMMAND ${CLANG_TIDY_EXECUTABLE} -p ${CMAKE_BINARY_DIR}
             tests/test_spsc_ring.cpp tests/test_signal.cpp
             tests/test_crc_counter.cpp tests/test_shm.cpp
+            tests/test_producer.cpp
     COMMENT "Running clang-tidy"
   )
 endif()

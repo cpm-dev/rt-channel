@@ -1,6 +1,8 @@
 #include "rtchan/producer.hpp"
 
 int main() {
+    using namespace rtchan::producer_detail;
+
     try {
         install_signal_handlers();
         rtchan::ShmSegment<rtchan::Message, kRingCapacity> shm(kShmName, true);

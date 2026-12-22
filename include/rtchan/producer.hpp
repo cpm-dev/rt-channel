@@ -1,9 +1,10 @@
+#pragma once
+
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <csignal>
 #include <cstring>
-#include <exception>
 #include <iostream>
 #include <span>
 #include <stdexcept>
@@ -21,15 +22,15 @@
 #include <sys/mman.h>
 #endif
 
-namespace {
+namespace rtchan::producer_detail {
 
-constexpr char kShmName[] = "/rtchan_spsc";
-constexpr std::uint64_t kPeriodNs = 1'000'000;
-constexpr int kTargetCpu = 2;
-constexpr int kRtPriority = 80;
-constexpr std::size_t kRingCapacity = 1024;
+inline constexpr char kShmName[] = "/rtchan_spsc";
+inline constexpr std::uint64_t kPeriodNs = 1'000'000;
+inline constexpr int kTargetCpu = 2;
+inline constexpr int kRtPriority = 80;
+inline constexpr std::size_t kRingCapacity = 1024;
 
-volatile sig_atomic_t g_stop_requested = 0;
+inline volatile sig_atomic_t g_stop_requested = 0;
 
 struct ProducerCounters {
     std::uint64_t sent = 0;
@@ -37,9 +38,9 @@ struct ProducerCounters {
     std::uint64_t overruns = 0;
 };
 
-void request_stop(int) noexcept { g_stop_requested = 1; }
+inline void request_stop(int) noexcept { g_stop_requested = 1; }
 
-void install_signal_handlers() {
+inline void install_signal_handlers() {
     struct sigaction action {};
     action.sa_handler = request_stop;
     sigemptyset(&action.sa_mask);
@@ -50,25 +51,24 @@ void install_signal_handlers() {
     }
 }
 
-[[nodiscard]] std::uint64_t to_ns(const timespec& ts) noexcept {
+[[nodiscard]] inline std::uint64_t to_ns(const timespec& ts) noexcept {
     return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
            static_cast<std::uint64_t>(ts.tv_nsec);
 }
 
-[[nodiscard]] timespec to_timespec(std::uint64_t ns) noexcept {
+[[nodiscard]] inline timespec to_timespec(std::uint64_t ns) noexcept {
     return timespec{
         .tv_sec = static_cast<time_t>(ns / 1'000'000'000ULL),
         .tv_nsec = static_cast<long>(ns % 1'000'000'000ULL),
     };
 }
 
-[[nodiscard]] std::uint64_t now_monotonic_ns() noexcept {
+[[nodiscard]] inline std::uint64_t now_monotonic_ns() noexcept {
     timespec ts{};
     (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
     return to_ns(ts);
 }
-
-bool sleep_until(std::uint64_t deadline_ns) noexcept {
+inline bool sleep_until(std::uint64_t deadline_ns) noexcept {
 #ifdef __linux__
     const timespec deadline = to_timespec(deadline_ns);
     int result = 0;
@@ -92,7 +92,7 @@ bool sleep_until(std::uint64_t deadline_ns) noexcept {
 #endif
 }
 
-bool harden_realtime_thread(int cpu_core, int priority) {
+inline bool harden_realtime_thread(int cpu_core, int priority) {
 #ifdef __linux__
     if (::mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
         std::cerr << "[WARN] mlockall failed: " << std::strerror(errno) << '\n';
@@ -126,8 +126,7 @@ bool harden_realtime_thread(int cpu_core, int priority) {
 #endif
 }
 
-void prefault_memory(void* address, std::size_t size) noexcept {
-    //pre-fault the memory by touching each page to avoid page faults during real-time operation
+inline void prefault_memory(void* address, std::size_t size) noexcept {
     const long page_size_raw = ::sysconf(_SC_PAGESIZE);
     const std::size_t page_size = page_size_raw > 0
                                       ? static_cast<std::size_t>(page_size_raw)
@@ -139,10 +138,11 @@ void prefault_memory(void* address, std::size_t size) noexcept {
     }
 }
 
-[[nodiscard]] std::uint8_t compute_message_crc(const rtchan::Message& message) noexcept {
+[[nodiscard]] inline std::uint8_t compute_message_crc(
+    const Message& message) noexcept {
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(&message);
-    return rtchan::crc8_sae_j1850(
-        std::span<const std::uint8_t>(bytes, offsetof(rtchan::Message, crc)));
+    return crc8_sae_j1850(
+        std::span<const std::uint8_t>(bytes, offsetof(Message, crc)));
 }
 
-}  // namespace
+}  // namespace rtchan::producer_detail

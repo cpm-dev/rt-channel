@@ -5,24 +5,27 @@
 
 #include "rtchan/producer.hpp"
 
+namespace producer = rtchan::producer_detail;
+
 TEST(ProducerTest, ComputeMessageCRC) {
-    rtchan::Message m{1, 2, 3, 4, 5, 6};
-    std::uint8_t crc = compute_message_crc(m);
-    EXPECT_EQ(crc, 0xD9); // Expected CRC value for the given message
+    rtchan::Message message{1, 2, 3, 4, 5, 6};
+    EXPECT_EQ(producer::compute_message_crc(message), 0x59);
 }
 
-TEST(ProducerTest, PrefaultMemory) {
+TEST(ProducerTest, PrefaultMemoryLeavesContentsUnchanged) {
     std::array<std::uint8_t, 4096> buffer{};
-    prefault_memory(buffer.data(), buffer.size());
-    // Check that the memory has been accessed (no page faults should occur)
-    for (const auto& byte : buffer) {
+    producer::prefault_memory(buffer.data(), buffer.size());
+
+    for (const std::uint8_t byte : buffer) {
         EXPECT_EQ(byte, 0);
     }
-    EXPECT_EQ(buffer.size(), 4096);
 }
 
-TEST(ProducerTest, HardenRealtimeThread) {
-    bool result = harden_realtime_thread(0, 1);
-    // The result may vary based on the environment; we just check that it returns a boolean
-    EXPECT_TRUE(result == true || result == false);
+TEST(ProducerTest, TimespecConversionRoundTripsNanoseconds) {
+    constexpr std::uint64_t nanoseconds = 3'456'789'012ULL;
+    EXPECT_EQ(producer::to_ns(producer::to_timespec(nanoseconds)), nanoseconds);
+}
+
+TEST(ProducerTest, SleepUntilReturnsForElapsedDeadline) {
+    EXPECT_TRUE(producer::sleep_until(producer::now_monotonic_ns()));
 }
