@@ -39,12 +39,12 @@ case "$MODE" in
     cmake --build "$BUILD_DIR" --target format-check
     ;;
   lint)
-    cmake --build "$BUILD_DIR" --parallel --target test_spsc_ring test_signal test_crc_counter test_shm
+    cmake --build "$BUILD_DIR" --parallel --target test_spsc_ring test_signal test_crc_counter test_shm test_producer_options
     cmake --build "$BUILD_DIR" --target lint
     ;;
   all)
     cmake --build "$BUILD_DIR" --target format-check
-    cmake --build "$BUILD_DIR" --parallel --target test_spsc_ring test_signal test_crc_counter test_shm
+    cmake --build "$BUILD_DIR" --parallel --target test_spsc_ring test_signal test_crc_counter test_shm test_producer_options
     cmake --build "$BUILD_DIR" --target lint
     ctest --test-dir "$BUILD_DIR" --output-on-failure
     ;;
