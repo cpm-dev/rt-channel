@@ -84,6 +84,10 @@ add_executable(test_shm tests/test_shm.cpp)
 target_link_libraries(test_shm PRIVATE rtchan gtest_main)
 gtest_discover_tests(test_shm PROPERTIES TIMEOUT 60)
 
+add_executable(test_producer_tests/test_producer.cpp)
+target_link_libraries(test_producer PRIVATE rtchan gtest_main)
+gtest_discover_tests(test_producer PROPERTIES TIMEOUT 60)
+
 add_executable(bench_jitter
   scripts/bench_jitter.cpp
   scripts/bench_target.cpp

@@ -3,7 +3,7 @@
 #include <array>
 #include <cstdint>
 
-#include "rtchan/producer.cpp"
+#include "rtchan/producer.hpp"
 
 TEST(ProducerTest, ComputeMessageCRC) {
     rtchan::Message m{1, 2, 3, 4, 5, 6};
