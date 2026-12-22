@@ -24,12 +24,6 @@
 
 namespace rtchan::producer_detail {
 
-inline constexpr char kShmName[] = "/rtchan_spsc";
-inline constexpr std::uint64_t kPeriodNs = 1'000'000;
-inline constexpr int kTargetCpu = 2;
-inline constexpr int kRtPriority = 80;
-inline constexpr std::size_t kRingCapacity = 1024;
-
 inline volatile sig_atomic_t g_stop_requested = 0;
 
 struct ProducerCounters {
@@ -98,7 +92,9 @@ inline bool harden_realtime_thread(int cpu_core, int priority) {
         std::cerr << "[WARN] mlockall failed: " << std::strerror(errno) << '\n';
         return false;
     }
-
+    if (cpu_core < 0) {
+    return false;
+    }
     cpu_set_t cpuset;
     CPU_ZERO(&cpuset);
     CPU_SET(cpu_core, &cpuset);
