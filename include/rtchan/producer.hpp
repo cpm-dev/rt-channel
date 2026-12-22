@@ -97,7 +97,7 @@ inline bool harden_realtime_thread(int cpu_core, int priority) {
     }
     cpu_set_t cpuset;
     CPU_ZERO(&cpuset);
-    CPU_SET(cpu_core, &cpuset);
+    CPU_SET(static_cast<std::size_t>(cpu_core), &cpuset);
     const int affinity_error = ::pthread_setaffinity_np(
         ::pthread_self(), sizeof(cpuset), &cpuset);
     if (affinity_error != 0) {

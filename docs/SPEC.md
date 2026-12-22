@@ -1,6 +1,6 @@
 # rt-channel specification
 
-Status: draft v2 (1 ms period, 1024-slot ring, raw-byte CRC). This file is the source of truth for behavior. When code and spec disagree,
+Status: draft v3 (v2 plus an exact overrun rule in 4.3). This file is the source of truth for behavior. When code and spec disagree,
 either the code is wrong or the spec changes first, in its own PR.
 
 ## 1. Purpose
@@ -43,12 +43,13 @@ timestamps are directly comparable.
 | `t_sched_ns` | Scheduled release time of this cycle |
 | `t_wake_ns` | Time the producer actually woke |
 | `t_send_ns` | Time just before `try_push` |
-| `flags` | `kFlagOverrun` if this cycle started late enough to miss a release (see 4.3) |
+| `flags` | `kFlagOverrun` if this cycle woke at or after the next release (see 4.3) |
 | `crc` | CRC-8 (SAE J1850) over the raw bytes `[0, offsetof(Message, crc))`: `seq` through `flags`, 33 bytes in host byte order. Those bytes contain no padding; `static_assert(offsetof(Message, crc) == 33)` keeps it that way |
 | `reserved` | Zero |
 
 Segment: `ShmHeader` (magic, version, producer pid, instance id), a `heartbeat` counter and the
-ring. Ring capacity: 1024 messages (1.024 s of history at 1 ms).
+ring. Ring capacity: 1024 messages (1.024 s of history at 1 ms). Both processes open the
+same type, `rtchan::Channel` (`kRingCapacity`), defined once in `include/rtchan/channel.hpp`.
 
 The CRC uses host byte order because both processes run on one machine. It catches torn or
 corrupted messages, not a cross-machine format; a cross-machine transport would need a fixed byte order.
@@ -89,10 +90,23 @@ Release times are absolute: `t_sched(n) = t_start + n * period`. Each cycle:
 
 ### 4.3 Overrun
 
-If `t_wake >= t_sched + period`, the next release has already passed. Set `kFlagOverrun` on
-this cycle's message, skip the releases that already passed (`seq` jumps by the number
-skipped, `missed = (t_wake - t_sched) / period`, so the monitor sees them as lost cycles) and continue from the next future release.
-Never sleep for a negative time and never fire a burst of catch-up cycles.
+A cycle overruns when it wakes at or after the next release: `t_wake >= t_sched + period`.
+Then `missed = (t_wake - t_sched) / period` releases (at least 1) have already passed.
+
+1. **The message describes the release it actually served.** Its `seq` and `t_sched` are
+   those of the late release, unchanged, with `kFlagOverrun` set. Jitter (`t_wake - t_sched`)
+   is therefore the true lateness, one period or more. Never move `t_sched` forward before
+   stamping: that would cap recorded jitter below one period and hide every missed deadline
+   from the histogram.
+2. **Then skip what has passed.** Advance `seq` and `t_sched` by `missed + 1` instead of 1.
+   The next message's `seq` jumps by `missed`, which the monitor counts as lost cycles, and
+   the next sleep targets the first release still in the future.
+3. Never sleep for a negative time and never fire a burst of catch-up cycles.
+
+Example, period 1 ms: release `seq` 10 is due at t = 10 ms and the producer wakes at 12.5 ms.
+`missed` = 2. Message `seq` 10 has `t_sched` = 10 ms, jitter 2.5 ms and `kFlagOverrun` set.
+Releases 11 and 12 (due at 11 and 12 ms) are skipped. The next message is `seq` 13, due at
+13 ms, so the monitor sees a gap of 2.
 
 ### 4.4 Shutdown
 
@@ -150,7 +164,7 @@ Each row has an integration test that runs the real binaries.
 | --- | --- | --- |
 | Producer crashes (`SIGKILL`) | Heartbeat stops | Monitor logs `producer dead` within `dead-after-ms` + 1 ms; restart the producer and it logs `producer recovered` |
 | Monitor falls behind, ring fills (`SIGSTOP` monitor) | Sequence gap after resume, heartbeat kept advancing | Producer never blocks; monitor counts lost cycles equal to the producer's failed pushes; no `producer dead` |
-| Producer overruns its period | `kFlagOverrun` and a `seq` jump | Monitor counts the overrun and the skipped cycles as lost |
+| Producer overruns its period | `kFlagOverrun`, jitter of one period or more, and a `seq` jump | Monitor counts the overrun, records its full lateness as jitter, and counts the skipped releases as lost cycles |
 | Stale segment left after a crash | Bad magic or version, or dead producer pid | The next producer recreates the segment; a second live producer exits with code 2 |
 
 ## 7. Measurement

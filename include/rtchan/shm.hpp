@@ -4,7 +4,6 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -12,18 +11,18 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <type_traits>
-#include <utility>
 
 #include "spsc_ring.hpp"
 
 namespace rtchan {
 
-inline constexpr std::uint32_t kShmMagic = 0x52544348u;
+inline constexpr std::uint32_t kShmMagic = 0x52544348u;  // "RTCH"
 inline constexpr std::uint32_t kShmVersion = 2u;
 
 struct ShmHeader {
@@ -45,318 +44,187 @@ struct ShmLayout {
     alignas(64) SpscRing<T, Capacity> ring;
 };
 
-inline std::uint32_t magic_load(const ShmHeader& header) noexcept {
-    return std::atomic_ref<std::uint32_t>(const_cast<std::uint32_t&>(header.magic))
-        .load(std::memory_order_acquire);
-}
+enum class Role : std::uint8_t { Producer, Consumer };
 
-inline void magic_store(ShmHeader& header, std::uint32_t value) noexcept {
-    std::atomic_ref<std::uint32_t>(header.magic).store(value, std::memory_order_release);
-}
+// Thrown when a producer finds the segment owned by another live producer.
+struct ProducerConflict : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
+// kill(pid, 0) can be fooled by PID reuse and does not see across PID
+// namespaces. Good enough for two processes on one host.
 inline bool producer_is_alive(std::int32_t pid) noexcept {
-    if (pid <= 0) {
-        return false;
-    }
-    if (::kill(static_cast<pid_t>(pid), 0) == 0) {
-        return true;
-    }
-    return errno == EPERM;
+    return pid > 0 && (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM);
 }
 
-class ShmSegmentBase {
-   protected:
-    std::string name_;
-    void* mapping_ = MAP_FAILED;
-    std::size_t size_ = 0;
-    int fd_ = -1;
+// A POSIX shared-memory segment holding a header, a heartbeat and an SPSC
+// ring. A producer always creates a fresh segment; a consumer only attaches
+// to one a producer has published.
+template <typename T, std::size_t Capacity>
+class ShmSegment {
+    using Layout = ShmLayout<T, Capacity>;
 
    public:
-    ShmSegmentBase() noexcept = default;
-    ShmSegmentBase(const ShmSegmentBase&) = delete;
-    ShmSegmentBase& operator=(const ShmSegmentBase&) = delete;
-
-    ShmSegmentBase(ShmSegmentBase&& other) noexcept
-        : name_(std::move(other.name_)),
-          mapping_(other.mapping_),
-          size_(other.size_),
-          fd_(other.fd_) {
-        other.mapping_ = MAP_FAILED;
-        other.size_ = 0;
-        other.fd_ = -1;
-    }
-
-    ShmSegmentBase& operator=(ShmSegmentBase&& other) noexcept {
-        if (this != &other) {
-            close();
-            name_ = std::move(other.name_);
-            mapping_ = other.mapping_;
-            size_ = other.size_;
-            fd_ = other.fd_;
-            other.mapping_ = MAP_FAILED;
-            other.size_ = 0;
-            other.fd_ = -1;
-        }
-        return *this;
-    }
-
-    ~ShmSegmentBase() { close(); }
-
-    void close() noexcept {
-        if (mapping_ != MAP_FAILED && mapping_ != nullptr) {
-            ::munmap(mapping_, size_);
-        }
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
-        mapping_ = MAP_FAILED;
-        size_ = 0;
-        fd_ = -1;
-    }
-
-    void unlink() noexcept {
-        if (!name_.empty()) {
-            ::shm_unlink(name_.c_str());
+    ShmSegment(std::string_view name, Role role) : name_(normalize(name)) {
+        if (role == Role::Producer) {
+            create();
+        } else {
+            attach();
         }
     }
 
-   protected:
-    // Linux reports a shm object's exact ftruncate() size; macOS rounds it
-    // up to a whole page (16 KiB on Apple Silicon). Accept either.
-    static bool size_matches(off_t actual, std::size_t expected) noexcept {
-        if (actual < 0) {
+    ShmSegment(const ShmSegment&) = delete;
+    ShmSegment& operator=(const ShmSegment&) = delete;
+
+    ~ShmSegment() { release(mapping_, fd_); }
+
+    static constexpr std::size_t layout_size() noexcept { return sizeof(Layout); }
+
+    Layout* layout() noexcept { return std::launder(static_cast<Layout*>(mapping_)); }
+    ShmHeader& header() noexcept { return layout()->header; }
+    std::atomic<std::uint64_t>& heartbeat() noexcept { return layout()->heartbeat; }
+    SpscRing<T, Capacity>& ring() noexcept { return layout()->ring; }
+
+    void unlink() noexcept { ::shm_unlink(name_.c_str()); }
+
+    // Consumer side: if a restarted producer has replaced the segment under
+    // the same name, switch to the new one. Returns true if it switched.
+    bool refresh_if_replaced() noexcept {
+        const int fd = ::shm_open(name_.c_str(), O_RDWR, 0);
+        if (fd < 0) {
             return false;
         }
-        const auto got = static_cast<std::size_t>(actual);
-        const long page_raw = ::sysconf(_SC_PAGESIZE);
-        const std::size_t page = page_raw > 0 ? static_cast<std::size_t>(page_raw) : 4096;
-        const std::size_t rounded = (expected + page - 1) / page * page;
-        return got == expected || got == rounded;
+        void* mapping = map_if_sized(fd);
+        if (mapping == nullptr || !valid(header_of(mapping)) ||
+            header_of(mapping).instance_id == header().instance_id) {
+            release(mapping, fd);
+            return false;
+        }
+        release(mapping_, fd_);
+        mapping_ = mapping;
+        fd_ = fd;
+        return true;
     }
 
-    static std::string normalize_name(const std::string& name) {
+   private:
+    static std::string normalize(std::string_view name) {
         if (name.empty()) {
             throw std::invalid_argument("shared-memory name must not be empty");
         }
-        return name.front() == '/' ? name : '/' + name;
+        return name.front() == '/' ? std::string(name) : '/' + std::string(name);
     }
 
-    void open_mapping(const std::string& name, std::size_t size, bool producer) {
-        close();
-        name_ = normalize_name(name);
+    static const ShmHeader& header_of(const void* mapping) noexcept {
+        return *static_cast<const ShmHeader*>(mapping);
+    }
 
-        const int flags = producer ? (O_RDWR | O_CREAT) : O_RDWR;
-        fd_ = ::shm_open(name_.c_str(), flags, 0660);
+    static std::uint32_t load_magic(const ShmHeader& header) noexcept {
+        return std::atomic_ref(const_cast<std::uint32_t&>(header.magic))
+            .load(std::memory_order_acquire);
+    }
+
+    static bool valid(const ShmHeader& header) noexcept {
+        return load_magic(header) == kShmMagic && header.version == kShmVersion;
+    }
+
+    // Linux reports a shm object's exact ftruncate() size; macOS rounds it
+    // up to a whole page (16 KiB on Apple Silicon). Accept either.
+    static bool size_matches(off_t actual) noexcept {
+        const auto page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+        const auto got = static_cast<std::size_t>(actual);
+        return got == layout_size() || got == (layout_size() + page - 1) / page * page;
+    }
+
+    // Maps fd if its size matches the layout; nullptr otherwise.
+    static void* map_if_sized(int fd) noexcept {
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || !size_matches(st.st_size)) {
+            return nullptr;
+        }
+        void* mapping = ::mmap(nullptr, layout_size(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        return mapping == MAP_FAILED ? nullptr : mapping;
+    }
+
+    static void release(void* mapping, int fd) noexcept {
+        if (mapping != nullptr) {
+            ::munmap(mapping, layout_size());
+        }
+        if (fd >= 0) {
+            ::close(fd);
+        }
+    }
+
+    // The destructor does not run when the constructor throws, so every
+    // failure path releases what it holds first.
+    [[noreturn]] void fail_errno(const char* what) {
+        const int error = errno;
+        release(mapping_, fd_);
+        throw std::system_error(error, std::generic_category(), what);
+    }
+
+    [[noreturn]] void fail(const char* what) {
+        release(mapping_, fd_);
+        throw std::runtime_error(what);
+    }
+
+    void create() {
+        // Refuse a segment another live producer has published.
+        if (const int fd = ::shm_open(name_.c_str(), O_RDWR, 0); fd >= 0) {
+            void* mapping = map_if_sized(fd);
+            const bool owned = mapping != nullptr && valid(header_of(mapping)) &&
+                               header_of(mapping).producer_pid != ::getpid() &&
+                               producer_is_alive(header_of(mapping).producer_pid);
+            release(mapping, fd);
+            if (owned) {
+                throw ProducerConflict("another producer owns " + name_);
+            }
+        }
+
+        // Unlink-then-exclusive-create: consumers still mapping the old
+        // segment keep it alive and can move over with refresh_if_replaced().
+        ::shm_unlink(name_.c_str());
+        fd_ = ::shm_open(name_.c_str(), O_RDWR | O_CREAT | O_EXCL, 0660);
         if (fd_ < 0) {
-            if (!producer && errno == ENOENT) {
-                throw std::runtime_error("shared-memory segment does not exist");
-            }
-            throw std::runtime_error(std::string("shm_open failed: ") + std::strerror(errno));
+            fail_errno("shm_open");
         }
-
-        struct stat status {};
-        if (::fstat(fd_, &status) != 0) {
-            const int saved = errno;
-            close();
-            throw std::runtime_error(std::string("fstat failed: ") + std::strerror(saved));
+        if (::ftruncate(fd_, static_cast<off_t>(layout_size())) != 0) {
+            fail_errno("ftruncate");
         }
-
-        if (!size_matches(status.st_size, size)) {
-            if (!producer) {
-                close();
-                throw std::runtime_error("shared-memory segment has wrong size");
-            }
-            recreate_mapping(size);
-            return;
+        void* mapping = ::mmap(nullptr, layout_size(), PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+        if (mapping == MAP_FAILED) {
+            fail_errno("mmap");
         }
+        mapping_ = mapping;
 
-        void* mapped = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        if (mapped == MAP_FAILED) {
-            const int saved = errno;
-            close();
-            throw std::runtime_error(std::string("mmap failed: ") + std::strerror(saved));
-        }
-
-        const auto* header = static_cast<const ShmHeader*>(mapped);
-        const std::uint32_t magic = magic_load(*header);
-        const bool valid = magic == kShmMagic && header->version == kShmVersion;
-
-        if (producer) {
-            if (valid) {
-                const std::int32_t pid = header->producer_pid;
-                if (producer_is_alive(pid) && pid != static_cast<std::int32_t>(::getpid())) {
-                    ::munmap(mapped, size);
-                    ::close(fd_);
-                    fd_ = -1;
-                    mapping_ = MAP_FAILED;
-                    throw std::runtime_error("another producer owns the shared-memory segment");
-                }
-                if (!producer_is_alive(pid)) {
-                    ::munmap(mapped, size);
-                    recreate_mapping(size);
-                    return;
-                }
-            } else {
-                ::munmap(mapped, size);
-                recreate_mapping(size);
-                return;
-            }
-
-            mapping_ = mapped;
-            size_ = size;
-            return;
-        }
-
-        if (!valid) {
-            ::munmap(mapped, size);
-            close();
-            throw std::runtime_error("shared-memory segment has invalid header");
-        }
-
-        mapping_ = mapped;
-        size_ = size;
+        Layout* layout = ::new (mapping_) Layout{};
+        layout->header.version = kShmVersion;
+        layout->header.producer_pid = ::getpid();
+        layout->header.instance_id = new_instance_id();
+        std::atomic_ref(layout->header.magic).store(kShmMagic, std::memory_order_release);
     }
 
-    void recreate_mapping(std::size_t size) {
-        const std::string segment_name = name_;
-        if (mapping_ != MAP_FAILED && mapping_ != nullptr) {
-            ::munmap(mapping_, size_);
-            mapping_ = MAP_FAILED;
-        }
-        if (fd_ >= 0) {
-            ::close(fd_);
-            fd_ = -1;
-        }
-
-        ::shm_unlink(segment_name.c_str());
-        fd_ = ::shm_open(segment_name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0660);
+    void attach() {
+        fd_ = ::shm_open(name_.c_str(), O_RDWR, 0);
         if (fd_ < 0) {
-            throw std::runtime_error(std::string("cannot recreate shared-memory segment: ") +
-                                     std::strerror(errno));
+            fail_errno("shm_open");
         }
-        if (::ftruncate(fd_, static_cast<off_t>(size)) != 0) {
-            const int saved = errno;
-            close();
-            throw std::runtime_error(std::string("ftruncate failed: ") + std::strerror(saved));
+        mapping_ = map_if_sized(fd_);
+        if (mapping_ == nullptr) {
+            fail("shared-memory segment has the wrong size or cannot be mapped");
         }
-
-        mapping_ = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        if (mapping_ == MAP_FAILED) {
-            const int saved = errno;
-            close();
-            throw std::runtime_error(std::string("mmap failed: ") + std::strerror(saved));
+        if (!valid(header())) {
+            fail("shared-memory segment has an invalid header");
         }
-
-        struct stat status {};
-        if (::fstat(fd_, &status) != 0) {
-            const int saved = errno;
-            close();
-            throw std::runtime_error(std::string("fstat failed: ") + std::strerror(saved));
-        }
-        size_ = size;
     }
 
-    bool refresh_if_replaced(std::size_t size) {
-        if (name_.empty()) {
-            return false;
-        }
-
-        const int new_fd = ::shm_open(name_.c_str(), O_RDWR, 0660);
-        if (new_fd < 0) {
-            return false;
-        }
-
-        struct stat status {};
-        if (::fstat(new_fd, &status) != 0 || !size_matches(status.st_size, size)) {
-            ::close(new_fd);
-            return false;
-        }
-
-        void* new_mapping = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, new_fd, 0);
-        if (new_mapping == MAP_FAILED) {
-            ::close(new_fd);
-            return false;
-        }
-
-        const auto* header = static_cast<const ShmHeader*>(new_mapping);
-        const auto* current = static_cast<const ShmHeader*>(mapping_);
-        if (magic_load(*header) != kShmMagic || header->version != kShmVersion ||
-            (mapping_ != MAP_FAILED && mapping_ != nullptr &&
-             header->instance_id == current->instance_id)) {
-            ::munmap(new_mapping, size);
-            ::close(new_fd);
-            return false;
-        }
-
-        if (mapping_ != MAP_FAILED && mapping_ != nullptr) {
-            ::munmap(mapping_, size_);
-        }
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
-
-        mapping_ = new_mapping;
-        fd_ = new_fd;
-        size_ = size;
-        return true;
-    }
-};
-
-template <typename T, std::size_t Capacity>
-class ShmSegment : public ShmSegmentBase {
-    static_assert(Capacity >= 2 && (Capacity & (Capacity - 1)) == 0,
-                  "Capacity must be a power of two");
-
-   public:
-    ShmSegment(const std::string& name, bool producer = true) {
-        open_mapping(name, sizeof(ShmLayout<T, Capacity>), producer);
-        initialize_layout(producer);
-    }
-
-    static std::size_t layout_size() noexcept { return sizeof(ShmLayout<T, Capacity>); }
-
-    ShmLayout<T, Capacity>* layout() noexcept {
-        return std::launder(static_cast<ShmLayout<T, Capacity>*>(mapping_));
-    }
-
-    const ShmLayout<T, Capacity>* layout() const noexcept {
-        return std::launder(static_cast<ShmLayout<T, Capacity>*>(mapping_));
-    }
-
-    ShmHeader& header() noexcept { return layout()->header; }
-    const ShmHeader& header() const noexcept { return layout()->header; }
-
-    std::atomic<std::uint64_t>& heartbeat() noexcept { return layout()->heartbeat; }
-    const std::atomic<std::uint64_t>& heartbeat() const noexcept { return layout()->heartbeat; }
-
-    SpscRing<T, Capacity>& ring() noexcept { return layout()->ring; }
-    const SpscRing<T, Capacity>& ring() const noexcept { return layout()->ring; }
-
-    bool refresh_if_replaced() { return ShmSegmentBase::refresh_if_replaced(layout_size()); }
-
-   private:
     static std::uint64_t new_instance_id() noexcept {
-        const auto now = std::chrono::steady_clock::now().time_since_epoch();
-        const auto ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
-        return ns ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(::getpid())) << 40);
+        const auto ns = std::chrono::steady_clock::now().time_since_epoch().count();
+        return static_cast<std::uint64_t>(ns) ^ (static_cast<std::uint64_t>(::getpid()) << 40);
     }
 
-    void initialize_layout(bool producer) {
-        auto* current = layout();
-        const std::uint32_t magic = magic_load(current->header);
-        if (producer && (magic != kShmMagic || current->header.version != kShmVersion)) {
-            ::new (static_cast<void*>(current)) ShmLayout<T, Capacity>{};
-            current = layout();
-            current->header.version = kShmVersion;
-            current->header.producer_pid = static_cast<std::int32_t>(::getpid());
-            current->header.instance_id = new_instance_id();
-            current->heartbeat.store(0, std::memory_order_relaxed);
-            magic_store(current->header, kShmMagic);
-        } else if (!producer && (magic != kShmMagic || current->header.version != kShmVersion)) {
-            throw std::runtime_error("shared-memory segment has invalid header");
-        }
-    }
+    std::string name_;
+    void* mapping_ = nullptr;
+    int fd_ = -1;
 };
 
 }  // namespace rtchan

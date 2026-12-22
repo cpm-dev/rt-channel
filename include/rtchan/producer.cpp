@@ -1,51 +1,50 @@
+#include "rtchan/channel.hpp"
 #include "rtchan/producer.hpp"
 #include "rtchan/producer_options.hpp"
-
-constexpr std::size_t kRingCapacity = 1024;
 
 int main(int argc, char* argv[]) {
     using namespace rtchan::producer_detail;
 
     const auto parsed = rtchan::parse_producer_options(argc, argv);
     if (!parsed) {
-        std::cerr << "[ERROR] " << parsed.error().message << '\n';
-        rtchan::print_producer_usage(std::cerr);
+        std::cerr << "[ERROR] " << parsed.error() << '\n' << rtchan::kProducerUsage;
         return 1;
     }
 
     const rtchan::ProducerOptions& options = *parsed;
     if (options.help) {
-        rtchan::print_producer_usage(std::cout);
+        std::cout << rtchan::kProducerUsage;
         return 0;
     }
 
     try {
         install_signal_handlers();
-        rtchan::ShmSegment<rtchan::Message, kRingCapacity> shm(options.shm_name, true);
+        rtchan::Channel shm(options.name, rtchan::Role::Producer);
         auto* const layout = shm.layout();
         prefault_memory(layout, sizeof(*layout));
 
-        if (!harden_realtime_thread(options.cpu, options.rt_priority)) {
+        if (!harden_realtime_thread(options.cpu, options.priority)) {
             std::cerr << "[WARN] Running in degraded (non-RT) mode.\n";
         }
 
-        std::uint64_t scheduled_ns = now_monotonic_ns() + options.period_ns;
+        const auto period_ns = static_cast<std::uint64_t>(options.period.count());
+        std::uint64_t scheduled_ns = now_monotonic_ns() + period_ns;
         std::uint64_t sequence = 0;
         ProducerCounters stats{};
 
-        std::cout << "Producer active (period=" << options.period_ns << " ns). Ctrl+C to stop.\n";
+        std::cout << "Producer active (period=" << period_ns << " ns). Ctrl+C to stop.\n";
         while (g_stop_requested == 0) {
             if (!sleep_until(scheduled_ns) || g_stop_requested != 0) {
                 break;
             }
 
             const std::uint64_t wake_ns = now_monotonic_ns();
-            const bool overrun = wake_ns >= scheduled_ns + options.period_ns;
+            const bool overrun = wake_ns >= scheduled_ns + period_ns;
             if (overrun) {
-                const std::uint64_t missed = (wake_ns - scheduled_ns) / options.period_ns;
+                const std::uint64_t missed = (wake_ns - scheduled_ns) / period_ns;
                 stats.overruns += missed;
                 sequence += missed;
-                scheduled_ns += missed * options.period_ns;
+                scheduled_ns += missed * period_ns;
             }
 
             rtchan::Message message{};
@@ -63,7 +62,7 @@ int main(int argc, char* argv[]) {
                 ++stats.dropped;
             }
             shm.heartbeat().fetch_add(1, std::memory_order_release);
-            scheduled_ns += options.period_ns;
+            scheduled_ns += period_ns;
         }
 
         std::cout << "\n--- Producer Summary ---\n"
