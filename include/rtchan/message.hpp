@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -21,5 +22,7 @@ struct Message {
 
 static_assert(std::is_trivially_copyable_v<Message>);
 static_assert(sizeof(Message) == 40, "Message layout is part of the shared-memory ABI");
+// The CRC covers the raw bytes [0, offsetof(crc)): seq through flags, with no padding inside.
+static_assert(offsetof(Message, crc) == 33, "CRC byte range must stay padding-free");
 
 }  // namespace rtchan

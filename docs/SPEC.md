@@ -1,11 +1,11 @@
 # rt-channel specification
 
-Status: draft v1. This file is the source of truth for behavior. When code and spec disagree,
+Status: draft v2 (1 ms period, 1024-slot ring, raw-byte CRC). This file is the source of truth for behavior. When code and spec disagree,
 either the code is wrong or the spec changes first, in its own PR.
 
 ## 1. Purpose
 
-Move fixed-size messages from a 10 ms periodic real-time task to a monitor process through a
+Move fixed-size messages from a 1 ms periodic real-time task to a monitor process through a
 lock-free ring in POSIX shared memory. Detect missed deadlines, a dead producer, a lagging
 monitor and stale segments. Measure wakeup jitter under three isolation configurations and
 publish the numbers.
@@ -44,24 +44,37 @@ timestamps are directly comparable.
 | `t_wake_ns` | Time the producer actually woke |
 | `t_send_ns` | Time just before `try_push` |
 | `flags` | `kFlagOverrun` if this cycle started late enough to miss a release (see 4.3) |
-| `crc` | CRC-8 over `seq`, `t_sched_ns`, `t_wake_ns`, `t_send_ns`, `flags`, field by field in little-endian, never over raw struct bytes |
+| `crc` | CRC-8 (SAE J1850) over the raw bytes `[0, offsetof(Message, crc))`: `seq` through `flags`, 33 bytes in host byte order. Those bytes contain no padding; `static_assert(offsetof(Message, crc) == 33)` keeps it that way |
 | `reserved` | Zero |
 
 Segment: `ShmHeader` (magic, version, producer pid, instance id), a `heartbeat` counter and the
-ring. Ring capacity: 256 messages (2.56 s of history at 10 ms).
+ring. Ring capacity: 1024 messages (1.024 s of history at 1 ms).
+
+The CRC uses host byte order because both processes run on one machine. It catches torn or
+corrupted messages, not a cross-machine format; a cross-machine transport would need a fixed byte order.
 
 ## 4. Producer
 
 ### 4.1 Startup
 
-1. Parse options: `--name` (default `/rtchan`), `--period-ms` (default 10), `--priority`
-   (default 80), `--cpu` (optional pin), `--duration-s` (default: run until signalled).
-2. `mlockall(MCL_CURRENT | MCL_FUTURE)`.
-3. Set `SCHED_FIFO` at `--priority`. If not permitted, warn on stderr and continue at normal
-   priority. Measurements taken this way are labelled invalid by the experiment script.
-4. Pin to `--cpu` if given.
-5. Open the segment as producer. If another live producer owns it, exit with code 2.
-6. Pre-fault the stack and touch everything the loop uses before the first release.
+1. Parse command-line options:
+
+   | Option | Default | Meaning |
+   | --- | --- | --- |
+   | `--name` | `/rtchan_spsc` | Segment name |
+   | `--period-us` | `1000` | Period in microseconds |
+   | `--priority` | `80` | `SCHED_FIFO` priority, 1 to 99 |
+   | `--cpu` | `3` | CPU to pin to; `-1` disables pinning |
+   | `--duration-s` | `0` | Run time; `0` runs until signalled |
+   | `--inject-overrun-every` | `0` | Test hook (4.5); `0` is off |
+
+   An invalid value prints usage and exits with code 64.
+2. `mlockall(MCL_CURRENT | MCL_FUTURE)`, pin to `--cpu`, and set `SCHED_FIFO` at `--priority`.
+   Attempt each step **independently**: one failing must not skip the others. Warn on stderr
+   for each failure and continue. A run where any step failed is degraded; the experiment script
+   refuses to publish numbers from it.
+3. Open the segment as producer. If another live producer owns it, exit with code 2.
+4. Pre-fault the stack and touch everything the loop uses before the first release.
 
 ### 4.2 Loop
 
@@ -78,7 +91,7 @@ Release times are absolute: `t_sched(n) = t_start + n * period`. Each cycle:
 
 If `t_wake >= t_sched + period`, the next release has already passed. Set `kFlagOverrun` on
 this cycle's message, skip the releases that already passed (`seq` jumps by the number
-skipped, so the monitor sees them as lost cycles) and continue from the next future release.
+skipped, `missed = (t_wake - t_sched) / period`, so the monitor sees them as lost cycles) and continue from the next future release.
 Never sleep for a negative time and never fire a burst of catch-up cycles.
 
 ### 4.4 Shutdown
@@ -103,7 +116,7 @@ Open the segment as consumer. If it does not exist yet, retry every 100 ms until
 
 ### 5.2 Drain loop
 
-Every 1 ms: pop every available message, then check the heartbeat. For each message:
+Every 1 ms (one producer period; the ring holds about 1 s, so a late poll loses nothing): pop every available message, then check the heartbeat. For each message:
 
 - **CRC:** a mismatch counts as a corrupt message and is excluded from statistics.
 - **Sequence:** if `seq != last_seq + 1`, add `seq - last_seq - 1` to lost cycles.
@@ -117,7 +130,7 @@ Every 1 ms: pop every available message, then check the heartbeat. For each mess
 | State | Condition | Action |
 | --- | --- | --- |
 | Alive | Heartbeat advanced within the timeout | None |
-| Dead | Heartbeat unchanged for `--dead-after-ms` (default 50, five periods) | Log `producer dead` with timestamp, once |
+| Dead | Heartbeat unchanged for `--dead-after-ms` (default 50, i.e. 50 periods) | Log `producer dead` with timestamp, once |
 | Recovered | While dead, `refresh_if_replaced()` returns true and the new heartbeat advances | Log `producer recovered`, reset `last_seq` |
 
 While dead, call `refresh_if_replaced()` every 100 ms.
@@ -149,7 +162,7 @@ Each row has an integration test that runs the real binaries.
   1. No isolation: producer `SCHED_FIFO`, unpinned.
   2. cgroup v2 limits: stress-ng in a cgroup with `cpu.max` limited, producer outside it.
   3. Dedicated core: `isolcpus=3 nohz_full=3 rcu_nocbs=3`, producer pinned to CPU 3, IRQs steered off it.
-- **Run:** 10 minutes per configuration (60,000 cycles), 3 repetitions; report the worst repetition.
+- **Run:** 10 minutes per configuration (600,000 cycles), 3 repetitions; report the worst repetition.
 - **Recorded:** `results/environment.txt` (model, kernel `uname -a`, cmdline, governor, compiler,
   commit hash) next to each CSV.
 - **Published:** README table of p50, p99, p99.9, max jitter and lost cycles per configuration,
@@ -158,6 +171,6 @@ Each row has an integration test that runs the real binaries.
 ## 8. Open questions
 
 - Pi 4 or Pi 5? This decides the core count, the stress-ng arguments and the isolated CPU.
-- Is a 50 ms dead timeout right, or should it be tighter for the safety-island story later?
+- Is a 50 ms (50-period) dead timeout right, or should it be tighter for the safety-island story later?
 - Should the producer unlink the segment on clean exit (current spec), or leave it for the
   monitor to see a final state?
