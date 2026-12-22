@@ -1,7 +1,7 @@
 # rt-channel
 
 A lock-free channel in shared memory between two Linux processes, carrying messages from a
-10 ms periodic real-time task, with a health monitor that detects missed deadlines and a dead
+1 ms periodic real-time task, with a health monitor that detects missed deadlines and a dead
 producer. Measured under a noisy neighbor with no isolation, cgroup v2 limits, and a dedicated core.
 
 
@@ -17,7 +17,7 @@ producer. Measured under a noisy neighbor with no isolation, cgroup v2 limits, a
 | Dedicated core | — | — | — | — | — |
 
 The local Mac value is a ring push/pop microbenchmark of 100,000 measured iterations. It measures
-execution-duration variance, not 10 ms task wakeup jitter or shared-memory process latency. The remaining
+execution-duration variance, not 1 ms task wakeup jitter or shared-memory process latency. The remaining
 isolation configurations have not been collected yet.
 
 Hardware, kernel and settings: see `results/environment.txt`.
@@ -25,7 +25,7 @@ Hardware, kernel and settings: see `results/environment.txt`.
 ## Architecture
 
 ```
- producer (SCHED_FIFO, 10 ms)                     monitor
+ producer (SCHED_FIFO, 1 ms)                      monitor
  ┌──────────────────────────┐   shared memory    ┌──────────────────────────────┐
  │ clock_nanosleep(ABSTIME) │   ┌────────────┐   │ drain ring                    │
  │ stamp Message            │──▶│ SPSC ring  │──▶│ latency + jitter histograms   │
