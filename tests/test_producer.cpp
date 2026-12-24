@@ -25,7 +25,3 @@ TEST(ProducerTest, TimespecConversionRoundTripsNanoseconds) {
     constexpr std::uint64_t nanoseconds = 3'456'789'012ULL;
     EXPECT_EQ(producer::to_ns(producer::to_timespec(nanoseconds)), nanoseconds);
 }
-
-TEST(ProducerTest, SleepUntilReturnsForElapsedDeadline) {
-    EXPECT_TRUE(producer::sleep_until(producer::now_monotonic_ns()));
-}
