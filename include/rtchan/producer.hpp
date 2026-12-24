@@ -45,7 +45,6 @@ struct ProducerCounters {
 }
 
 
-
 inline void prefault_memory(void* address, std::size_t size) noexcept {
     const long page_size_raw = ::sysconf(_SC_PAGESIZE);
     const std::size_t page_size = page_size_raw > 0
