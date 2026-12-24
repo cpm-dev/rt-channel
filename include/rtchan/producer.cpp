@@ -8,7 +8,7 @@ int main(int argc, char* argv[]) {
     const auto parsed = rtchan::parse_producer_options(argc, argv);
     if (!parsed) {
         std::cerr << "[ERROR] " << parsed.error() << '\n' << rtchan::kProducerUsage;
-        return 1;
+        return 64;
     }
 
     const rtchan::ProducerOptions& options = *parsed;
@@ -71,6 +71,9 @@ int main(int argc, char* argv[]) {
                   << "Overruns: " << stats.overruns << '\n';
         shm.unlink();
         return 0;
+    } catch (const rtchan::ProducerConflict& conflict) {
+        std::cerr << "[ERROR] " << conflict.what() << '\n';
+        return 2;
     } catch (const std::exception& error) {
         std::cerr << "[ERROR] " << error.what() << '\n';
         return 1;
