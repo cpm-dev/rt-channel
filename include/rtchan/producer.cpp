@@ -10,10 +10,18 @@ inline volatile sig_atomic_t g_stop_requested = 0;
     return to_ns(ts);
 }
 
-[[nodiscard]] inline std::uint64_t to_ns(const timespec& ts) noexcept {
-    return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
-           static_cast<std::uint64_t>(ts.tv_nsec);
+inline void install_signal_handlers() {
+    struct sigaction action {};
+    action.sa_handler = request_stop;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    if (::sigaction(SIGINT, &action, nullptr) != 0 ||
+        ::sigaction(SIGTERM, &action, nullptr) != 0) {
+        throw std::runtime_error(std::string("sigaction failed: ") + std::strerror(errno));
+    }
 }
+
+inline void request_stop(int) noexcept { g_stop_requested = 1; }
 
 inline bool sleep_until(std::uint64_t deadline_ns) noexcept {
 #ifdef __linux__
