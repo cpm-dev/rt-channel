@@ -1,16 +1,31 @@
+// Linux-only process code: CMakeLists builds this target only on Linux.
+#include <pthread.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <time.h>
+
+#include <cerrno>
+#include <csignal>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
 #include "rtchan/channel.hpp"
 #include "rtchan/producer.hpp"
 #include "rtchan/producer_options.hpp"
 
-inline volatile sig_atomic_t g_stop_requested = 0;
+namespace {
 
-[[nodiscard]] inline std::uint64_t now_monotonic_ns() noexcept {
-    timespec ts{};
-    (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
-    return to_ns(ts);
-}
+using namespace rtchan::producer_detail;
 
-inline void install_signal_handlers() {
+volatile std::sig_atomic_t g_stop_requested = 0;
+
+void request_stop(int) noexcept { g_stop_requested = 1; }
+
+void install_signal_handlers() {
     struct sigaction action {};
     action.sa_handler = request_stop;
     sigemptyset(&action.sa_mask);
@@ -21,72 +36,52 @@ inline void install_signal_handlers() {
     }
 }
 
-inline void request_stop(int) noexcept { g_stop_requested = 1; }
+[[nodiscard]] std::uint64_t now_monotonic_ns() noexcept {
+    timespec ts{};
+    (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return to_ns(ts);
+}
 
-inline bool sleep_until(std::uint64_t deadline_ns) noexcept {
-#ifdef __linux__
+bool sleep_until(std::uint64_t deadline_ns) noexcept {
     const timespec deadline = to_timespec(deadline_ns);
     int result = 0;
     do {
         result = ::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
     } while (result == EINTR && g_stop_requested == 0);
     return result == 0;
-#else
-    while (g_stop_requested == 0) {
-        const std::uint64_t now = now_monotonic_ns();
-        if (now >= deadline_ns) {
-            return true;
-        }
-        const timespec remaining = to_timespec(deadline_ns - now);
-        if (::nanosleep(&remaining, nullptr) == 0 || errno == EINTR) {
-            continue;
-        }
-        return false;
-    }
-    return true;
-#endif
 }
 
-inline bool harden_realtime_thread(int cpu_core, int priority) {
-#ifdef __linux__
+bool harden_realtime_thread(int cpu_core, int priority) {
     if (::mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
         std::cerr << "[WARN] mlockall failed: " << std::strerror(errno) << '\n';
         return false;
     }
     if (cpu_core < 0) {
-    return false;
+        return false;
     }
     cpu_set_t cpuset;
     CPU_ZERO(&cpuset);
     CPU_SET(static_cast<std::size_t>(cpu_core), &cpuset);
-    const int affinity_error = ::pthread_setaffinity_np(
-        ::pthread_self(), sizeof(cpuset), &cpuset);
+    const int affinity_error = ::pthread_setaffinity_np(::pthread_self(), sizeof(cpuset), &cpuset);
     if (affinity_error != 0) {
-        std::cerr << "[WARN] pthread_setaffinity_np failed: "
-                  << std::strerror(affinity_error) << '\n';
+        std::cerr << "[WARN] pthread_setaffinity_np failed: " << std::strerror(affinity_error)
+                  << '\n';
         return false;
     }
 
     sched_param param{};
     param.sched_priority = priority;
     if (::sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
-        std::cerr << "[WARN] sched_setscheduler(SCHED_FIFO) failed: "
-                  << std::strerror(errno) << '\n';
+        std::cerr << "[WARN] sched_setscheduler(SCHED_FIFO) failed: " << std::strerror(errno)
+                  << '\n';
         return false;
     }
     return true;
-#else
-    (void)cpu_core;
-    (void)priority;
-    std::cerr << "[WARN] Real-time hardening is only available on Linux.\n";
-    return false;
-#endif
 }
 
+}  // namespace
 
 int main(int argc, char* argv[]) {
-    using namespace rtchan::producer_detail;
-
     const auto parsed = rtchan::parse_producer_options(argc, argv);
     if (!parsed) {
         std::cerr << "[ERROR] " << parsed.error() << '\n' << rtchan::kProducerUsage;

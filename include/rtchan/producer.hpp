@@ -1,30 +1,19 @@
 #pragma once
 
-#include <cerrno>
-#include <cstddef>
-#include <cstdint>
-#include <csignal>
-#include <cstring>
-#include <iostream>
-#include <span>
-#include <stdexcept>
-#include <string>
+// Pure, portable producer helpers. Process code (signals, sleeping, RT setup)
+// lives in src/producer.cpp.
+
 #include <time.h>
 #include <unistd.h>
 
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
 #include "crc8.hpp"
 #include "message.hpp"
-#include "shm.hpp"
-
-#ifdef __linux__
-#include <pthread.h>
-#include <sched.h>
-#include <sys/mman.h>
-#endif
 
 namespace rtchan::producer_detail {
-
-
 
 struct ProducerCounters {
     std::uint64_t sent = 0;
@@ -44,12 +33,10 @@ struct ProducerCounters {
     };
 }
 
-
 inline void prefault_memory(void* address, std::size_t size) noexcept {
     const long page_size_raw = ::sysconf(_SC_PAGESIZE);
-    const std::size_t page_size = page_size_raw > 0
-                                      ? static_cast<std::size_t>(page_size_raw)
-                                      : 4096;
+    const std::size_t page_size =
+        page_size_raw > 0 ? static_cast<std::size_t>(page_size_raw) : 4096;
     auto* bytes = static_cast<volatile std::uint8_t*>(address);
     for (std::size_t offset = 0; offset < size; offset += page_size) {
         const std::uint8_t value = bytes[offset];
@@ -57,11 +44,9 @@ inline void prefault_memory(void* address, std::size_t size) noexcept {
     }
 }
 
-[[nodiscard]] inline std::uint8_t compute_message_crc(
-    const Message& message) noexcept {
+[[nodiscard]] inline std::uint8_t compute_message_crc(const Message& message) noexcept {
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(&message);
-    return crc8_sae_j1850(
-        std::span<const std::uint8_t>(bytes, offsetof(Message, crc)));
+    return crc8_sae_j1850(std::span<const std::uint8_t>(bytes, offsetof(Message, crc)));
 }
 
 }  // namespace rtchan::producer_detail

@@ -45,25 +45,15 @@ endif()
 
 find_package(Threads REQUIRED)
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/include/rtchan/producer.cpp")
-  add_executable(producer include/rtchan/producer.cpp)
-  target_link_libraries(producer PRIVATE rtchan Threads::Threads)
-  if(UNIX AND NOT APPLE)
-    target_link_libraries(producer PRIVATE rt)
-  endif()
-elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/producer.cpp")
+# producer and monitor use SCHED_FIFO, clock_nanosleep and CPU affinity: Linux only.
+# The library and unit tests build everywhere.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(producer src/producer.cpp)
-  target_link_libraries(producer PRIVATE rtchan Threads::Threads)
-  if(UNIX AND NOT APPLE)
-    target_link_libraries(producer PRIVATE rt)
-  endif()
-endif()
+  target_link_libraries(producer PRIVATE rtchan Threads::Threads rt)
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/monitor.cpp")
-  add_executable(monitor src/monitor.cpp)
-  target_link_libraries(monitor PRIVATE rtchan Threads::Threads)
-  if(UNIX AND NOT APPLE)
-    target_link_libraries(monitor PRIVATE rt)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/monitor.cpp")
+    add_executable(monitor src/monitor.cpp)
+    target_link_libraries(monitor PRIVATE rtchan Threads::Threads rt)
   endif()
 endif()
 
