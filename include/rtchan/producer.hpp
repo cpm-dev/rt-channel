@@ -24,7 +24,7 @@
 
 namespace rtchan::producer_detail {
 
-inline volatile sig_atomic_t g_stop_requested = 0;
+
 
 struct ProducerCounters {
     std::uint64_t sent = 0;
@@ -45,10 +45,7 @@ inline void install_signal_handlers() {
     }
 }
 
-[[nodiscard]] inline std::uint64_t to_ns(const timespec& ts) noexcept {
-    return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
-           static_cast<std::uint64_t>(ts.tv_nsec);
-}
+
 
 [[nodiscard]] inline timespec to_timespec(std::uint64_t ns) noexcept {
     return timespec{
@@ -57,70 +54,7 @@ inline void install_signal_handlers() {
     };
 }
 
-[[nodiscard]] inline std::uint64_t now_monotonic_ns() noexcept {
-    timespec ts{};
-    (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
-    return to_ns(ts);
-}
-inline bool sleep_until(std::uint64_t deadline_ns) noexcept {
-#ifdef __linux__
-    const timespec deadline = to_timespec(deadline_ns);
-    int result = 0;
-    do {
-        result = ::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
-    } while (result == EINTR && g_stop_requested == 0);
-    return result == 0;
-#else
-    while (g_stop_requested == 0) {
-        const std::uint64_t now = now_monotonic_ns();
-        if (now >= deadline_ns) {
-            return true;
-        }
-        const timespec remaining = to_timespec(deadline_ns - now);
-        if (::nanosleep(&remaining, nullptr) == 0 || errno == EINTR) {
-            continue;
-        }
-        return false;
-    }
-    return true;
-#endif
-}
 
-inline bool harden_realtime_thread(int cpu_core, int priority) {
-#ifdef __linux__
-    if (::mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
-        std::cerr << "[WARN] mlockall failed: " << std::strerror(errno) << '\n';
-        return false;
-    }
-    if (cpu_core < 0) {
-    return false;
-    }
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET(static_cast<std::size_t>(cpu_core), &cpuset);
-    const int affinity_error = ::pthread_setaffinity_np(
-        ::pthread_self(), sizeof(cpuset), &cpuset);
-    if (affinity_error != 0) {
-        std::cerr << "[WARN] pthread_setaffinity_np failed: "
-                  << std::strerror(affinity_error) << '\n';
-        return false;
-    }
-
-    sched_param param{};
-    param.sched_priority = priority;
-    if (::sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
-        std::cerr << "[WARN] sched_setscheduler(SCHED_FIFO) failed: "
-                  << std::strerror(errno) << '\n';
-        return false;
-    }
-    return true;
-#else
-    (void)cpu_core;
-    (void)priority;
-    std::cerr << "[WARN] Real-time hardening is only available on Linux.\n";
-    return false;
-#endif
-}
 
 inline void prefault_memory(void* address, std::size_t size) noexcept {
     const long page_size_raw = ::sysconf(_SC_PAGESIZE);
