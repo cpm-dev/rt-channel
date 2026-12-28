@@ -51,6 +51,13 @@ bool sleep_until(std::uint64_t deadline_ns) noexcept {
     return result == 0;
 }
 
+// After mlockall: fault in stack pages the loop may grow into, so MCL_FUTURE
+// locks them now instead of faulting during the loop
+void prefault_stack() noexcept {
+    volatile std::array<std::byte, 64 * 1024> stack{};
+    (void)stack;
+}
+
 bool harden_realtime_thread(int cpu_core, int priority) {
     if (::mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
         std::cerr << "[WARN] mlockall failed: " << std::strerror(errno) << '\n';
@@ -103,7 +110,7 @@ int main(int argc, char* argv[]) {
         if (!harden_realtime_thread(options.cpu, options.priority)) {
             std::cerr << "[WARN] Running in degraded (non-RT) mode.\n";
         }
-
+        prefault_stack();  // the one region MCL_CURRENT doesn't cover ahead of time
         const auto period_ns = static_cast<std::uint64_t>(options.period.count());
         std::uint64_t scheduled_ns = now_monotonic_ns() + period_ns;
         std::uint64_t sequence = 0;
