@@ -1,6 +1,6 @@
 # rt-channel specification
 
-Status: draft v3 (v2 plus an exact overrun rule in 4.3). This file is the source of truth for behavior. When code and spec disagree,
+Status: draft v4 (v3 plus fail-closed real-time setup in 4.1). This file is the source of truth for behavior. When code and spec disagree,
 either the code is wrong or the spec changes first, in its own PR.
 
 ## 1. Purpose
@@ -70,12 +70,16 @@ corrupted messages, not a cross-machine format; a cross-machine transport would 
    | `--inject-overrun-every` | `0` | Test hook (4.5); `0` is off |
 
    An invalid value prints usage and exits with code 64.
-2. `mlockall(MCL_CURRENT | MCL_FUTURE)`, pin to `--cpu`, and set `SCHED_FIFO` at `--priority`.
-   Attempt each step **independently**: one failing must not skip the others. Warn on stderr
-   for each failure and continue. A run where any step failed is degraded; the experiment script
-   refuses to publish numbers from it.
+2. Real-time setup: `mlockall(MCL_CURRENT | MCL_FUTURE)`, pin to `--cpu` (skipped for `-1`),
+   and `SCHED_FIFO` at `--priority`. Attempt every step even if an earlier one fails, print an
+   error for each failure, and if any failed, **exit with code 3 without creating the segment**.
+   The producer never runs without full real-time setup: a degraded run produces numbers that
+   look valid and aren't. Privileges come from the environment, not from a flag: run as root,
+   or grant the binary `cap_sys_nice,cap_ipc_lock`.
 3. Open the segment as producer. If another live producer owns it, exit with code 2.
-4. Pre-fault the stack and touch everything the loop uses before the first release.
+   `MCL_FUTURE` locks the segment as it is mapped.
+4. Pre-fault the stack (touch 64 KiB of it) before the first release. `mlockall` already
+   faulted in and locked every mapped page; the stack is the one region still to grow.
 
 ### 4.2 Loop
 

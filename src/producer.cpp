@@ -59,32 +59,37 @@ void prefault_stack() noexcept {
     (void)stack;
 }
 
+// Attempts every step even when an earlier one fails, so one run reports
+// every problem. Returns true only if all requested steps succeeded.
 bool harden_realtime_thread(int cpu_core, int priority) {
+    bool ok = true;
+
     if (::mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
-        std::cerr << "[WARN] mlockall failed: " << std::strerror(errno) << '\n';
-        return false;
-    }
-    if (cpu_core < 0) {
-        return false;
-    }
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET(static_cast<std::size_t>(cpu_core), &cpuset);
-    const int affinity_error = ::pthread_setaffinity_np(::pthread_self(), sizeof(cpuset), &cpuset);
-    if (affinity_error != 0) {
-        std::cerr << "[WARN] pthread_setaffinity_np failed: " << std::strerror(affinity_error)
-                  << '\n';
-        return false;
+        std::cerr << "[ERROR] mlockall failed: " << std::strerror(errno) << '\n';
+        ok = false;
     }
 
-    sched_param param{};
-    param.sched_priority = priority;
-    if (::sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
-        std::cerr << "[WARN] sched_setscheduler(SCHED_FIFO) failed: " << std::strerror(errno)
-                  << '\n';
-        return false;
+    if (cpu_core >= 0) {  // -1 means "don't pin": a choice, not a failure
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(static_cast<std::size_t>(cpu_core), &cpuset);
+        // Returns the error number; does not set errno.
+        if (const int error = ::pthread_setaffinity_np(::pthread_self(), sizeof(cpuset), &cpuset);
+            error != 0) {
+            std::cerr << "[ERROR] pinning to CPU " << cpu_core
+                      << " failed: " << std::strerror(error) << '\n';
+            ok = false;
+        }
     }
-    return true;
+
+    const sched_param param{.sched_priority = priority};
+    if (::sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
+        std::cerr << "[ERROR] SCHED_FIFO at priority " << priority
+                  << " failed: " << std::strerror(errno) << '\n';
+        ok = false;
+    }
+
+    return ok;
 }
 
 }  // namespace
@@ -104,11 +109,15 @@ int main(int argc, char* argv[]) {
 
     try {
         install_signal_handlers();
-        rtchan::Channel shm(options.name, rtchan::Role::Producer);
-
+        // Fail closed (SPEC 4.1): numbers from a run without full RT setup look
+        // valid and aren't. RT setup comes before the segment exists, so a
+        // refused run leaves nothing behind; MCL_FUTURE locks the segment
+        // when it is mapped.
         if (!harden_realtime_thread(options.cpu, options.priority)) {
-            std::cerr << "[WARN] Running in degraded (non-RT) mode.\n";
+            std::cerr << "[ERROR] real-time setup failed; refusing to run\n";
+            return 3;
         }
+        rtchan::Channel shm(options.name, rtchan::Role::Producer);
         prefault_stack();  // the one region MCL_CURRENT doesn't cover ahead of time
         const auto period_ns = static_cast<std::uint64_t>(options.period.count());
         std::uint64_t scheduled_ns = now_monotonic_ns() + period_ns;
