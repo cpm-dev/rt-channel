@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include <time.h>
 
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstddef>
@@ -104,8 +105,6 @@ int main(int argc, char* argv[]) {
     try {
         install_signal_handlers();
         rtchan::Channel shm(options.name, rtchan::Role::Producer);
-        auto* const layout = shm.layout();
-        prefault_memory(layout, sizeof(*layout));
 
         if (!harden_realtime_thread(options.cpu, options.priority)) {
             std::cerr << "[WARN] Running in degraded (non-RT) mode.\n";

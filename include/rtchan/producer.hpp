@@ -4,7 +4,6 @@
 // lives in src/producer.cpp.
 
 #include <time.h>
-#include <unistd.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -31,17 +30,6 @@ struct ProducerCounters {
         .tv_sec = static_cast<time_t>(ns / 1'000'000'000ULL),
         .tv_nsec = static_cast<long>(ns % 1'000'000'000ULL),
     };
-}
-
-inline void prefault_memory(void* address, std::size_t size) noexcept {
-    const long page_size_raw = ::sysconf(_SC_PAGESIZE);
-    const std::size_t page_size =
-        page_size_raw > 0 ? static_cast<std::size_t>(page_size_raw) : 4096;
-    auto* bytes = static_cast<volatile std::uint8_t*>(address);
-    for (std::size_t offset = 0; offset < size; offset += page_size) {
-        const std::uint8_t value = bytes[offset];
-        bytes[offset] = value;
-    }
 }
 
 [[nodiscard]] inline std::uint8_t compute_message_crc(const Message& message) noexcept {
