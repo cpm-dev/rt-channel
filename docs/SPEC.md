@@ -176,6 +176,10 @@ Each row has an integration test that runs the real binaries.
 | Producer overruns its period | `kFlagOverrun`, jitter of one period or more, and a `seq` jump | Monitor counts the overrun, records its full lateness as jitter, and counts the skipped releases as lost cycles |
 | Stale segment left after a crash | Bad magic or version, or dead producer pid | The next producer recreates the segment; a second live producer exits with code 2 |
 
+A killed producer must be reaped before it is restarted. Until its parent does so the process is a
+zombie, its pid still counts as alive, and the new producer exits with code 2. A supervisor that
+waits for its children does this anyway.
+
 ## 7. Measurement
 
 - **Hardware:** Raspberry Pi 4 or 5 running 64-bit Linux. Not a Mac and not a CI runner.
