@@ -1,6 +1,6 @@
 # rt-channel specification
 
-Status: draft v4 (v3 plus fail-closed real-time setup in 4.1). This file is the source of truth for behavior. When code and spec disagree,
+Status: draft v5 (v4 plus monitor clarifications in 5.2, 5.3 and 6). This file is the source of truth for behavior. When code and spec disagree,
 either the code is wrong or the spec changes first, in its own PR.
 
 ## 1. Purpose
@@ -26,8 +26,8 @@ publish the numbers.
 | Message | `include/rtchan/message.hpp` | Done |
 | Shared-memory segment | `include/rtchan/shm.hpp` | Done |
 | CRC-8, rolling counter | `include/rtchan/crc8.hpp`, `counter.hpp` | Done |
-| Producer | `src/producer.cpp` | Not started |
-| Monitor | `src/monitor.cpp` | Not started |
+| Producer | `src/producer.cpp` | Done |
+| Monitor | `src/monitor.cpp` | Done |
 | Experiment + plots | `scripts/run_experiment.sh`, `scripts/plot_latency.py` | Not started |
 
 ## 3. Shared data
@@ -136,12 +136,14 @@ Open the segment as consumer. If it does not exist yet, retry every 100 ms until
 
 Every 1 ms (one producer period; the ring holds about 1 s, so a late poll loses nothing): pop every available message, then check the heartbeat. For each message:
 
-- **CRC:** a mismatch counts as a corrupt message and is excluded from statistics.
+- **CRC:** a mismatch counts as a corrupt message and is excluded from statistics. Its `seq`
+  can't be trusted either, so the next good message shows a gap: a corrupt cycle also counts as lost.
 - **Sequence:** if `seq != last_seq + 1`, add `seq - last_seq - 1` to lost cycles.
 - **Overrun:** count messages with `kFlagOverrun`.
 - **Jitter:** `t_wake - t_sched`, recorded in a histogram.
 - **Latency:** `t_recv - t_send`, where `t_recv` is read by the monitor at pop time, recorded
-  in a histogram.
+  in a histogram. Messages already waiting when the monitor attaches are included, so the
+  maximum can reflect attach time, not channel latency.
 
 ### 5.3 Producer health
 
@@ -149,9 +151,12 @@ Every 1 ms (one producer period; the ring holds about 1 s, so a late poll loses 
 | --- | --- | --- |
 | Alive | Heartbeat advanced within the timeout | None |
 | Dead | Heartbeat unchanged for `--dead-after-ms` (default 50, i.e. 50 periods) | Log `producer dead` with timestamp, once |
-| Recovered | While dead, `refresh_if_replaced()` returns true and the new heartbeat advances | Log `producer recovered`, reset `last_seq` |
+| Recovered | While dead, the heartbeat advances again: in a new segment (`refresh_if_replaced()` returned true) or in the same one (the producer was only stalled) | Log `producer recovered`. Reset `last_seq` only when the segment changed |
 
 While dead, call `refresh_if_replaced()` every 100 ms.
+
+Read the clock before the heartbeat. In the other order, a monitor paused between the two reads
+would pair an old heartbeat with a late time and report a live producer as dead.
 
 ### 5.4 Output
 
@@ -166,7 +171,7 @@ Each row has an integration test that runs the real binaries.
 
 | Failure | Detected by | Expected behavior |
 | --- | --- | --- |
-| Producer crashes (`SIGKILL`) | Heartbeat stops | Monitor logs `producer dead` within `dead-after-ms` + 1 ms; restart the producer and it logs `producer recovered` |
+| Producer crashes (`SIGKILL`) | Heartbeat stops | Monitor logs `producer dead` within `dead-after-ms` + 2 ms, plus its own scheduling delay (up to one poll to see the last heartbeat, one to see the timeout); restart the producer and it logs `producer recovered` |
 | Monitor falls behind, ring fills (`SIGSTOP` monitor) | Sequence gap after resume, heartbeat kept advancing | Producer never blocks; monitor counts lost cycles equal to the producer's failed pushes; no `producer dead` |
 | Producer overruns its period | `kFlagOverrun`, jitter of one period or more, and a `seq` jump | Monitor counts the overrun, records its full lateness as jitter, and counts the skipped releases as lost cycles |
 | Stale segment left after a crash | Bad magic or version, or dead producer pid | The next producer recreates the segment; a second live producer exits with code 2 |
