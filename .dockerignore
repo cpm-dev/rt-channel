@@ -1,0 +1,2 @@
+# The image needs no files from the repo: the source is mounted at run time.
+*
