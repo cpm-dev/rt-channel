@@ -28,7 +28,7 @@ publish the numbers.
 | CRC-8, rolling counter | `include/rtchan/crc8.hpp`, `counter.hpp` | Done |
 | Producer | `src/producer.cpp` | Done |
 | Monitor | `src/monitor.cpp` | Done |
-| Experiment + plots | `scripts/run_experiment.sh`, `scripts/plot_latency.py` | Not started |
+| Experiment + plots | `scripts/run_experiment.sh`, `scripts/plot_latency.py` | Written; not run on the Pi yet |
 
 ## 3. Shared data
 
@@ -189,8 +189,11 @@ waits for its children does this anyway.
   1. No isolation: producer `SCHED_FIFO`, unpinned.
   2. cgroup v2 limits: stress-ng in a cgroup with `cpu.max` limited, producer outside it.
   3. Dedicated core: `isolcpus=3 nohz_full=3 rcu_nocbs=3`, producer pinned to CPU 3, IRQs steered off it.
-- **Run:** 10 minutes per configuration (600,000 cycles), 3 repetitions; report the worst repetition.
-- **Recorded:** `results/environment.txt` (model, kernel `uname -a`, cmdline, governor, compiler,
+- **Run:** 10 minutes per configuration (600,000 cycles), 3 repetitions; report the worst repetition,
+  the one with the highest maximum jitter. The whole table row comes from that one run.
+- **Boots:** `isolcpus` changes where the scheduler puts everything, so configurations 1 and 2 are
+  measured on a boot without it and 3 on a boot with it. The script refuses the wrong combination.
+- **Recorded:** `results/environment-CONFIG.txt` (model, kernel `uname -a`, cmdline, governor, compiler,
   commit hash) next to each CSV.
 - **Published:** README table of p50, p99, p99.9, max jitter and lost cycles per configuration,
   plus `results/jitter.png`.

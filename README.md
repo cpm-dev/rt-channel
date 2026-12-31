@@ -7,7 +7,7 @@ producer. Measured under a noisy neighbor with no isolation, cgroup v2 limits, a
 
 ## Result
 
-![wakeup jitter by configuration](results/jitter.png)
+<!-- Once measured: ![wakeup jitter by configuration](results/jitter.png) -->
 
 | Configuration | p50 jitter | p99 jitter | p99.9 jitter | Max jitter | Lost cycles |
 | --- | --- | --- | --- | --- | --- |
@@ -20,7 +20,7 @@ The local Mac value is a ring push/pop microbenchmark of 100,000 measured iterat
 execution-duration variance, not 1 ms task wakeup jitter or shared-memory process latency. The remaining
 isolation configurations have not been collected yet.
 
-Hardware, kernel and settings: see `results/environment.txt`.
+Hardware, kernel and settings: `scripts/run_experiment.sh` records them in `results/environment-*.txt`.
 
 ## Architecture
 
@@ -61,8 +61,14 @@ real-time scheduling and reports itself as skipped where that isn't allowed, CI 
 ```bash
 cmake -B build && cmake --build build -j && ctest --test-dir build --output-on-failure
 cmake -B build-tsan -DSANITIZE=thread && cmake --build build-tsan -j && ctest --test-dir build-tsan
-sudo scripts/run_experiment.sh 60 3
-python3 scripts/plot_latency.py
+```
+
+To measure jitter, on a Pi prepared as in `docs/pi-setup.md`:
+
+```bash
+sudo scripts/run_experiment.sh none        # then cgroup; both on a boot without isolcpus
+sudo scripts/run_experiment.sh dedicated   # on a boot with isolcpus=3
+python3 scripts/plot_latency.py            # writes results/jitter.png, prints the table rows
 ```
 
 ## Pre-commit checks
