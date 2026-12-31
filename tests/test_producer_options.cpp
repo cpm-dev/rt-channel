@@ -75,8 +75,8 @@ TEST(ProducerOptions, RejectsInvalidInput) {
 
 TEST(ProducerOptions, DurationRunsUntilConfiguredBoundary) {
     constexpr std::uint64_t start_ns = 10'000'000'000ULL;
-    EXPECT_TRUE(rtchan::duration_active(start_ns, start_ns,
-                                        std::chrono::seconds{2}));
+    EXPECT_TRUE(
+        rtchan::duration_active(start_ns, start_ns, std::chrono::seconds{2}));
     EXPECT_TRUE(rtchan::duration_active(start_ns, start_ns + 1'999'999'999ULL,
                                         std::chrono::seconds{2}));
     EXPECT_FALSE(rtchan::duration_active(start_ns, start_ns + 2'000'000'000ULL,
