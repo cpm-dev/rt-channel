@@ -78,13 +78,13 @@ and summary are written and run on Linux. What's left is below.
 
 ## M4: Measurement on the Pi
 
-- [ ] **E1** Pi setup: 64-bit OS, PREEMPT_RT kernel, `isolcpus` on the kernel command line,
+- [ ] **E1** (Steps written in `docs/pi-setup.md`; not tried on a Pi.) Pi setup: 64-bit OS, PREEMPT_RT kernel, `isolcpus` on the kernel command line,
   stress-ng and build tools installed. *Owner: You* (it's your hardware); Claude writes the
   steps as `docs/pi-setup.md`.
-- [ ] **E2** `scripts/run_experiment.sh`: the three configurations, cgroup setup, CPU pinning,
+- [ ] **E2** (`none` tested in a VM; `cgroup` and `dedicated` need the Pi.) `scripts/run_experiment.sh`: the three configurations, cgroup setup, CPU pinning,
   IRQ steering, `environment.txt` capture, refusing to run if `SCHED_FIFO` failed.
   *Owner: Claude.* *Depends on:* P3, M3.
-- [ ] **E3** `scripts/plot_latency.py`: jitter distribution per configuration to
+- [x] **E3** `scripts/plot_latency.py`: jitter distribution per configuration to
   `results/jitter.png`, plus the README table rows. *Owner: Claude.* *Depends on:* M3.
 - [ ] **E4** Run it: stock kernel baseline, then PREEMPT_RT, 3 repetitions each.
   *Owner: You* (on the Pi). *Depends on:* E1 to E3.
