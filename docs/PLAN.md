@@ -68,13 +68,13 @@ and summary are written and run on Linux. What's left is below.
 
 ## M3: Failure-mode tests
 
-- [ ] **F1** Integration test harness: starts the real `producer` and `monitor` with a unique
+- [ ] **F1** (Harness done; CI skips it until CI allows real-time scheduling.) Integration test harness: starts the real `producer` and `monitor` with a unique
   segment name, sends signals, parses the monitor's output. Runs in CI on Linux.
   *Owner: Claude.* *Depends on:* P3, M2.
-- [ ] **F2** One test per row of SPEC 6: kill the producer, stop the monitor, inject an
+- [x] **F2** One test per row of SPEC 6: kill the producer, stop the monitor, inject an
   overrun, leave a stale segment and start a second producer. *Owner: Claude writes them; you
   review them against the spec.* *Depends on:* F1, P4.
-- [ ] **F3** Fill in the README failure-mode table from the passing tests. *Owner: Claude.*
+- [x] **F3** Fill in the README failure-mode table from the passing tests. *Owner: Claude.*
 
 ## M4: Measurement on the Pi
 

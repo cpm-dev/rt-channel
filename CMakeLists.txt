@@ -53,6 +53,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
   add_executable(monitor src/monitor.cpp)
   target_link_libraries(monitor PRIVATE rtchan Threads::Threads rt)
+
+  # Runs both real binaries. Exits 77 (skipped) where SCHED_FIFO isn't allowed.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME failure_modes
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_failure_modes.py ${CMAKE_BINARY_DIR}
+  )
+  set_tests_properties(failure_modes PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 endif()
 
 add_executable(test_spsc_ring tests/test_spsc_ring.cpp)

@@ -39,10 +39,13 @@ Hardware, kernel and settings: see `results/environment.txt`.
 
 | Failure | Detected by | Behavior |
 | --- | --- | --- |
-| Producer crashes | | |
-| Monitor falls behind, ring fills | | |
-| Producer overruns its period | | |
-| Stale segment left after a crash | | |
+| Producer crashes | Heartbeat unchanged for 50 ms | Monitor logs `producer dead`, then follows the restarted producer to its new segment |
+| Monitor falls behind, ring fills | Sequence gap after it resumes | Producer never blocks: it drops messages and keeps its heartbeat going. Dropped messages show up as lost cycles, not as a dead producer |
+| Producer overruns its period | Flag in the message, and a sequence gap | Full lateness is recorded as jitter; missed cycles are skipped, not replayed, and counted as lost |
+| Stale segment left after a crash | Dead owner pid, or an invalid header | The next producer replaces it; a second live producer is refused with exit code 2 |
+
+Each row is tested against the real binaries in `tests/test_failure_modes.py`. The test needs
+real-time scheduling and reports itself as skipped where that isn't allowed, CI included for now.
 
 
 
