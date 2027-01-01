@@ -22,7 +22,7 @@ done. Update the checkbox in the same PR that finishes the task.
 
 ## M0: Housekeeping
 
-- [ ] **H1** Make `producer` and `monitor` Linux-only in CMake and CI, so the macOS job keeps
+- [x] **H1** Make `producer` and `monitor` Linux-only in CMake and CI, so the macOS job keeps
   building the library and unit tests. *Owner: Claude.* Done when macOS CI stays green with
   `src/` present.
 - [ ] **H2** README: relabel the Mac microbenchmark row as a ring benchmark, separate from the
@@ -38,32 +38,32 @@ done. Update the checkbox in the same PR that finishes the task.
 Started on `feature/producer-branch`. The loop, RT setup, heartbeat, overrun skip, signals
 and summary are written and run on Linux. What's left is below.
 
-- [ ] **P1** Split the producer: `include/rtchan/producer.hpp` holds the pure, testable parts
+- [x] **P1** Split the producer: `include/rtchan/producer.hpp` holds the pure, testable parts
   (`message_crc()` over raw bytes per SPEC 3, the overrun/next-release calculation,
   `prefault_memory()`); `src/producer.cpp` holds `main()` and the loop. Drop the
   `include/rtchan/producer.cpp` branch from CMakeLists. *Owner: You.*
   Done when `test_producer` is in CMake, links (no second `main`) and tests: CRC known vector,
   every field changes the CRC, `crc` and `reserved` never do; overrun of 2.5 periods gives
   `missed == 2` and a future next release; no overrun gives `missed == 0`.
-- [ ] **P2** Loop fixes (SPEC 4.2, 4.3). *Owner: You.* *Depends on:* P1.
+- [x] **P2** Loop fixes (SPEC 4.2, 4.3). *Owner: You.* *Depends on:* P1.
   - `sequence += missed` on overrun, so skipped cycles show as `seq` gaps.
   - `CPU_SET(static_cast<std::size_t>(cpu), ...)`: the current code fails `-Wsign-conversion`
     on Linux.
   Done when a 10 s run on Linux with no monitor gives `heartbeat == cycles` and failed pushes
   beginning once the ring fills at cycle 1024.
-- [ ] **P3** Startup per SPEC 4.1: command-line options replacing the constants (`--cpu`
+- [x] **P3** Startup per SPEC 4.1: command-line options replacing the constants (`--cpu`
   default 3), and `mlockall`, pinning and `SCHED_FIFO` each attempted independently.
   *Owner: You.* *Depends on:* P1.
   Done when a bad option exits 64 with usage, and a run with `--cpu 99` still gets `SCHED_FIFO`.
-- [ ] **P4** `--inject-overrun-every N` (SPEC 4.5). *Owner: You.* *Depends on:* P2.
+- [x] **P4** `--inject-overrun-every N` (SPEC 4.5). *Owner: You.* *Depends on:* P2.
 
 ## M2: Monitor
 
-- [ ] **M1** Attach with retry, drain loop, CRC, sequence-gap and overrun counting (SPEC 5.1,
+- [x] **M1** Attach with retry, drain loop, CRC, sequence-gap and overrun counting (SPEC 5.1,
   5.2). *Owner: You.* *Depends on:* P1 (uses `message_crc()`).
-- [ ] **M2** Producer health state machine: dead after timeout, reattach with
+- [x] **M2** Producer health state machine: dead after timeout, reattach with
   `refresh_if_replaced()`, recovered (SPEC 5.3). *Owner: You.* *Depends on:* M1.
-- [ ] **M3** Histograms and percentiles for jitter and latency, CSV writer, exit summary
+- [x] **M3** Histograms and percentiles for jitter and latency, CSV writer, exit summary
   (SPEC 5.4). *Owner: Claude.* *Depends on:* M1's interfaces, agreed in M1's PR.
 
 ## M3: Failure-mode tests

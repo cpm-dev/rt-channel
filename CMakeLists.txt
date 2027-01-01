@@ -51,10 +51,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(producer src/producer.cpp)
   target_link_libraries(producer PRIVATE rtchan Threads::Threads rt)
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/monitor.cpp")
-    add_executable(monitor src/monitor.cpp)
-    target_link_libraries(monitor PRIVATE rtchan Threads::Threads rt)
-  endif()
+  add_executable(monitor src/monitor.cpp)
+  target_link_libraries(monitor PRIVATE rtchan Threads::Threads rt)
 endif()
 
 add_executable(test_spsc_ring tests/test_spsc_ring.cpp)
@@ -82,6 +80,10 @@ add_executable(test_producer_options tests/test_producer_options.cpp)
 target_link_libraries(test_producer_options PRIVATE rtchan gtest_main)
 gtest_discover_tests(test_producer_options PROPERTIES TIMEOUT 60)
 
+add_executable(test_monitor tests/test_monitor.cpp)
+target_link_libraries(test_monitor PRIVATE rtchan gtest_main)
+gtest_discover_tests(test_monitor PROPERTIES TIMEOUT 60)
+
 add_executable(bench_jitter
   scripts/bench_jitter.cpp
   scripts/bench_target.cpp
@@ -98,6 +100,7 @@ set(PROJECT_CPP_FILES
   tests/test_shm.cpp
   tests/test_producer.cpp
   tests/test_producer_options.cpp
+  tests/test_monitor.cpp
 )
 
 if(CLANG_FORMAT_EXECUTABLE)
@@ -120,6 +123,7 @@ if(CLANG_TIDY_EXECUTABLE)
             tests/test_crc_counter.cpp tests/test_shm.cpp
             tests/test_producer.cpp
             tests/test_producer_options.cpp
+            tests/test_monitor.cpp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     COMMENT "Running clang-tidy"
   )
