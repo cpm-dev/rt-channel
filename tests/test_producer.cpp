@@ -18,8 +18,7 @@ TEST(ProducerTest, TimespecConversionRoundTripsNanoseconds) {
 
 TEST(ProducerTest, LateReleaseKeepsItsTimestampAndSkipsMissedCyclesAfterward) {
     constexpr std::uint64_t period_ns = 1'000'000;
-    const auto release =
-        producer::release_update(10, 10 * period_ns, 12'500'000, period_ns);
+    const auto release = producer::release_update(10, 10 * period_ns, 12'500'000, period_ns);
 
     EXPECT_EQ(release.missed, 2u);
     EXPECT_EQ(release.message_seq, 10u);
@@ -30,8 +29,7 @@ TEST(ProducerTest, LateReleaseKeepsItsTimestampAndSkipsMissedCyclesAfterward) {
 
 TEST(ProducerTest, OnTimeReleaseAdvancesByOne) {
     constexpr std::uint64_t period_ns = 1'000'000;
-    const auto release =
-        producer::release_update(10, 10 * period_ns, 10'500'000, period_ns);
+    const auto release = producer::release_update(10, 10 * period_ns, 10'500'000, period_ns);
 
     EXPECT_EQ(release.missed, 0u);
     EXPECT_EQ(release.message_seq, 10u);

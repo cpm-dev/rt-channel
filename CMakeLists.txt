@@ -103,10 +103,12 @@ set(PROJECT_CPP_FILES
 if(CLANG_FORMAT_EXECUTABLE)
   add_custom_target(format
     COMMAND ${CLANG_FORMAT_EXECUTABLE} -i ${PROJECT_CPP_FILES}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     COMMENT "Formatting C++ source and test files"
   )
   add_custom_target(format-check
     COMMAND ${CLANG_FORMAT_EXECUTABLE} --dry-run --Werror ${PROJECT_CPP_FILES}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     COMMENT "Checking C++ formatting"
   )
 endif()
@@ -118,6 +120,7 @@ if(CLANG_TIDY_EXECUTABLE)
             tests/test_crc_counter.cpp tests/test_shm.cpp
             tests/test_producer.cpp
             tests/test_producer_options.cpp
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     COMMENT "Running clang-tidy"
   )
 endif()
