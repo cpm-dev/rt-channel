@@ -72,3 +72,25 @@ TEST(ProducerOptions, RejectsInvalidInput) {
         }
     }
 }
+
+TEST(ProducerOptions, DurationRunsUntilConfiguredBoundary) {
+    constexpr std::uint64_t start_ns = 10'000'000'000ULL;
+    EXPECT_TRUE(
+        rtchan::duration_active(start_ns, start_ns, std::chrono::seconds{2}));
+    EXPECT_TRUE(rtchan::duration_active(start_ns, start_ns + 1'999'999'999ULL,
+                                        std::chrono::seconds{2}));
+    EXPECT_FALSE(rtchan::duration_active(start_ns, start_ns + 2'000'000'000ULL,
+                                         std::chrono::seconds{2}));
+    EXPECT_TRUE(rtchan::duration_active(start_ns, start_ns + 99'000'000'000ULL,
+                                        std::chrono::seconds{0}));
+}
+
+TEST(ProducerOptions, InjectOverrunEveryN_cycles) {
+    EXPECT_FALSE(rtchan::inject_overrun_on_cycle(0, 3));
+    EXPECT_FALSE(rtchan::inject_overrun_on_cycle(1, 0));
+    EXPECT_FALSE(rtchan::inject_overrun_on_cycle(1, 3));
+    EXPECT_FALSE(rtchan::inject_overrun_on_cycle(2, 3));
+    EXPECT_TRUE(rtchan::inject_overrun_on_cycle(3, 3));
+    EXPECT_FALSE(rtchan::inject_overrun_on_cycle(4, 3));
+    EXPECT_TRUE(rtchan::inject_overrun_on_cycle(6, 3));
+}

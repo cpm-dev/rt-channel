@@ -93,4 +93,23 @@ inline std::expected<ProducerOptions, std::string> parse_producer_options(int ar
     return options;
 }
 
+inline bool duration_active(std::uint64_t start_ns,
+                            std::uint64_t now_ns,
+                            std::chrono::seconds duration) noexcept {
+    if (duration == std::chrono::seconds::zero()) {
+        return true;
+    }
+    if (now_ns < start_ns) {
+        return true;
+    }
+    const auto duration_ns =
+        static_cast<std::uint64_t>(duration.count()) * 1'000'000'000ULL;
+    return now_ns - start_ns < duration_ns;
+}
+
+inline bool inject_overrun_on_cycle(std::uint64_t cycle,
+                                    std::uint64_t every) noexcept {
+    return every != 0 && cycle != 0 && cycle % every == 0;
+}
+
 }  // namespace rtchan

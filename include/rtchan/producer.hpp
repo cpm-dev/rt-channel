@@ -37,4 +37,24 @@ struct ProducerCounters {
     return crc8_sae_j1850(std::span<const std::uint8_t>(bytes, offsetof(Message, crc)));
 }
 
+struct ReleaseUpdate {
+    std::uint64_t missed;
+    std::uint64_t message_seq;
+    std::uint64_t message_sched_ns;
+    std::uint64_t next_seq;
+    std::uint64_t next_sched_ns;
+};
+
+[[nodiscard]] inline ReleaseUpdate release_update(std::uint64_t sequence,
+                                                  std::uint64_t scheduled_ns,
+                                                  std::uint64_t wake_ns,
+                                                  std::uint64_t period_ns) noexcept {
+    const std::uint64_t missed = wake_ns >= scheduled_ns + period_ns
+                                     ? (wake_ns - scheduled_ns) / period_ns
+                                     : 0;
+    const std::uint64_t advance = missed + 1;
+    return ReleaseUpdate{missed, sequence, scheduled_ns,
+                         sequence + advance, scheduled_ns + advance * period_ns};
+}
+
 }  // namespace rtchan::producer_detail

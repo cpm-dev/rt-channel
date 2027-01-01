@@ -76,6 +76,21 @@ scripts/pre_commit.sh all      # formatting, build, clang-tidy, and tests
 CI runs the same format and static-analysis checks on pull requests.
 
 
+## Linux checks in Docker
+
+Runs the CI checks on Linux from any machine with Docker, on the working tree as it is. On macOS
+this is the only local way to compile the Linux-only `producer`:
+
+```bash
+scripts/docker_check.sh             # every check: release, sanitizers, lint
+scripts/docker_check.sh release     # one check: release, address, undefined, thread or lint
+scripts/docker_check.sh producer --cpu -1 --duration-s 2 --inject-overrun-every 100
+```
+
+`producer` is for checking behavior only; jitter measured in a container or VM is not a result. If
+`SCHED_FIFO` fails with "Operation not permitted", the host kernel gives containers no real-time
+budget (`CONFIG_RT_GROUP_SCHED`), and the producer correctly refuses to run.
+
 ## Opening a pull request
 
 Requires an authenticated `gh` (`gh auth login`). From a feature branch with a clean tree:

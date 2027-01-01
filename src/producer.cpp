@@ -120,28 +120,34 @@ int main(int argc, char* argv[]) {
         rtchan::Channel shm(options.name, rtchan::Role::Producer);
         prefault_stack();  // the one region MCL_CURRENT doesn't cover ahead of time
         const auto period_ns = static_cast<std::uint64_t>(options.period.count());
-        std::uint64_t scheduled_ns = now_monotonic_ns() + period_ns;
+        const std::uint64_t start_ns = now_monotonic_ns();
+        std::uint64_t scheduled_ns = start_ns + period_ns;
         std::uint64_t sequence = 0;
+        std::uint64_t cycles = 0;
         ProducerCounters stats{};
 
         std::cout << "Producer active (period=" << period_ns << " ns). Ctrl+C to stop.\n";
-        while (g_stop_requested == 0) {
+        while (g_stop_requested == 0 &&
+               rtchan::duration_active(start_ns, now_monotonic_ns(), options.duration)) {
             if (!sleep_until(scheduled_ns) || g_stop_requested != 0) {
                 break;
             }
 
-            const std::uint64_t wake_ns = now_monotonic_ns();
-            const bool overrun = wake_ns >= scheduled_ns + period_ns;
-            if (overrun) {
-                const std::uint64_t missed = (wake_ns - scheduled_ns) / period_ns;
-                stats.overruns += missed;
-                sequence += missed;
-                scheduled_ns += missed * period_ns;
+            ++cycles;
+            if (rtchan::inject_overrun_on_cycle(cycles, options.inject_overrun_every)) {
+                const std::uint64_t next_release_ns = scheduled_ns + period_ns;
+                while (now_monotonic_ns() < next_release_ns) {
+                }
             }
 
+            const std::uint64_t wake_ns = now_monotonic_ns();
+            const auto release = release_update(sequence, scheduled_ns, wake_ns, period_ns);
+            const bool overrun = release.missed != 0;
+            stats.overruns += release.missed;
+
             rtchan::Message message{};
-            message.seq = sequence++;
-            message.t_sched_ns = scheduled_ns;
+            message.seq = release.message_seq;
+            message.t_sched_ns = release.message_sched_ns;
             message.t_wake_ns = wake_ns;
             message.flags = overrun ? rtchan::kFlagOverrun : std::uint8_t{0};
             message.t_send_ns = now_monotonic_ns();
@@ -154,7 +160,8 @@ int main(int argc, char* argv[]) {
                 ++stats.dropped;
             }
             shm.heartbeat().fetch_add(1, std::memory_order_release);
-            scheduled_ns += period_ns;
+            sequence = release.next_seq;
+            scheduled_ns = release.next_sched_ns;
         }
 
         std::cout << "\n--- Producer Summary ---\n"
